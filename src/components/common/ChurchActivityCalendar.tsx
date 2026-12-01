@@ -1,6 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { CHURCH_INFO } from '../../data/churchData';
 import { useLanguage } from '../../context/LanguageContext';
+import {
+  parseIcsForMonth,
+  CalendarActivityEvent,
+} from '../../utils/icsCalendar';
 import {
   ChevronLeft,
   ChevronRight,
@@ -24,18 +28,13 @@ import {
   X,
 } from 'lucide-react';
 
-export interface CalendarActivityItem {
-  id: string;
-  uid: string;
-  title: string;
-  description: string;
-  location: string;
-  date: string;
-  endDate: string;
-  startTime: string | null;
-  endTime: string | null;
-  allDay: boolean;
-}
+const GOOGLE_CALENDAR_ID =
+  '1e8710d6b9d7be2bc83d20d1dbad058c0eeb2cac2431029cee807ab7b3cb9318@group.calendar.google.com';
+const GOOGLE_CALENDAR_ICS_URL = `https://calendar.google.com/calendar/ical/${encodeURIComponent(
+  GOOGLE_CALENDAR_ID
+)}/public/basic.ics`;
+
+export type CalendarActivityItem = CalendarActivityEvent;
 
 interface ActivityVisual {
   Icon: React.ElementType;
@@ -171,6 +170,39 @@ function formatTime12h(time24: string | null): string | null {
   return `${h12}:${mStr} ${suffix}`;
 }
 
+async function fetchRawIcsFromStaticEndpoints(): Promise<string | null> {
+  // 1. Try Hostinger / PHP endpoint (copied from /public/calendar-ics.php)
+  try {
+    const phpRes = await fetch('./calendar-ics.php', { cache: 'no-store' });
+    if (phpRes.ok) {
+      const text = await phpRes.text();
+      if (text.includes('BEGIN:VCALENDAR')) {
+        return text;
+      }
+    }
+  } catch {
+    // Fall through to CORS proxy
+  }
+
+  // 2. Fallback for pure static CDNs without Node or PHP
+  try {
+    const corsRes = await fetch(
+      `https://api.cors.lol/?url=${encodeURIComponent(GOOGLE_CALENDAR_ICS_URL)}`,
+      { cache: 'no-store' }
+    );
+    if (corsRes.ok) {
+      const text = await corsRes.text();
+      if (text.includes('BEGIN:VCALENDAR')) {
+        return text;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  return null;
+}
+
 export const ChurchActivityCalendar: React.FC = () => {
   const { lang, t } = useLanguage();
   const today = getBogotaToday();
@@ -181,28 +213,89 @@ export const ChurchActivityCalendar: React.FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
-  const fetchCalendarEvents = useCallback(async (year: number, month: number) => {
-    setIsLoading(true);
-    try {
-      const response = await fetch(`/api/calendar?year=${year}&month=${month}`, {
-        cache: 'no-store',
-      });
-      if (!response.ok) {
+  // Cache full ICS text briefly (60s) so month navigation is instant and avoids proxy rate limits
+  const cachedIcsRef = useRef<{ text: string; fetchedAt: number } | null>(null);
+
+  const fetchCalendarEvents = useCallback(
+    async (year: number, month: number, forceFresh = false) => {
+      setIsLoading(true);
+      try {
+        // Use fresh cached ICS text if within 60s and not forcing refresh
+        if (
+          !forceFresh &&
+          cachedIcsRef.current &&
+          Date.now() - cachedIcsRef.current.fetchedAt < 60_000
+        ) {
+          const parsed = parseIcsForMonth(
+            cachedIcsRef.current.text,
+            year,
+            month,
+            'America/Bogota'
+          );
+          setEvents(parsed.events);
+          return;
+        }
+
+        // Tier 1: Express backend endpoint (/api/calendar) when running with server.ts
+        try {
+          const apiRes = await fetch(`/api/calendar?year=${year}&month=${month}`, {
+            cache: 'no-store',
+          });
+          const contentType = apiRes.headers.get('content-type') || '';
+          if (apiRes.ok && contentType.includes('application/json')) {
+            const data = await apiRes.json();
+            if (Array.isArray(data.events)) {
+              setEvents(data.events);
+              return;
+            }
+          }
+        } catch {
+          // Static hosting fallback below
+        }
+
+        // Tier 2 & 3: PHP proxy (Hostinger) or CORS proxy + browser-side ICS parsing
+        const icsText = await fetchRawIcsFromStaticEndpoints();
+        if (icsText) {
+          cachedIcsRef.current = { text: icsText, fetchedAt: Date.now() };
+          const parsed = parseIcsForMonth(icsText, year, month, 'America/Bogota');
+          setEvents(parsed.events);
+          return;
+        }
+
         setEvents([]);
-        return;
+      } finally {
+        setIsLoading(false);
       }
-      const data = await response.json();
-      setEvents(Array.isArray(data.events) ? data.events : []);
-    } catch {
-      setEvents([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     fetchCalendarEvents(viewYear, viewMonth);
     setSelectedDate(null);
+  }, [viewYear, viewMonth, fetchCalendarEvents]);
+
+  // Auto-sync when returning to the browser tab or periodically every 90s
+  useEffect(() => {
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        fetchCalendarEvents(viewYear, viewMonth, true);
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchCalendarEvents(viewYear, viewMonth, true);
+      }
+    }, 90_000);
+
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      clearInterval(interval);
+    };
   }, [viewYear, viewMonth, fetchCalendarEvents]);
 
   const handlePrevMonth = () => {
@@ -329,7 +422,7 @@ export const ChurchActivityCalendar: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => fetchCalendarEvents(viewYear, viewMonth)}
+            onClick={() => fetchCalendarEvents(viewYear, viewMonth, true)}
             aria-label={t('Actualizar calendario', 'Refresh calendar')}
             className="p-2 rounded-xl bg-white hover:bg-[#f0f6fd] text-[#306692] border border-[#306692]/25 transition-colors cursor-pointer"
           >

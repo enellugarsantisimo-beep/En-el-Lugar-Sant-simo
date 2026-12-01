@@ -1,7 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseIcsForMonth } from './server/icsCalendar.ts';
+import { parseIcsForMonth } from './src/utils/icsCalendar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -69,6 +69,7 @@ async function startServer() {
 
       const icsText = await response.text();
       const parsed = parseIcsForMonth(icsText, year, month, 'America/Bogota');
+      res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'no-store');
       return res.json(parsed);
     } catch (error) {
