@@ -292,31 +292,33 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
   return (
     <div className="space-y-16 lg:space-y-20 pb-20">
       {/* 1. INDEPENDENT PAGE HERO */}
-      <section className="bg-gradient-to-b from-stone-100 to-white pt-8 pb-14 border-b border-slate-200">
+      <section className="bg-[#f0f6fd] bg-gradient-to-b from-[#f0f6fd] to-white pt-8 pb-14 border-b border-[#306692]/15">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
           <nav className="flex items-center gap-2 text-xs text-slate-500">
             <button
               onClick={() => onNavigate('nosotros')}
-              className="hover:text-slate-900 transition-colors"
+              className="hover:text-[#eb1339] transition-colors cursor-pointer"
             >
               {t('Nosotros', 'About Us')}
             </button>
             <span>/</span>
-            <span className="text-rose-600 font-semibold">
+            <span className="text-[#eb1339] font-semibold">
               {t('Grupos de vida', 'Life Groups')}
             </span>
           </nav>
 
           <div className="max-w-3xl space-y-4">
-            <span className="text-xs font-bold text-rose-600 uppercase tracking-widest">
-              {t('Grupos de vida · Comunidad y Liderazgo', 'Life Groups · Community & Leadership')}
-            </span>
-            <h1 className="text-3xl sm:text-5xl font-bold font-display text-slate-900 tracking-tight leading-tight">
-              {t(
-                'No fuiste creado para vivir la fe en soledad',
-                'You Were Not Created to Live Faith Alone'
-              )}
-            </h1>
+            <div className="space-y-2">
+              <h1 className="text-3xl sm:text-5xl font-bold font-display text-slate-900 tracking-tight leading-tight">
+                {t(
+                  'No fuiste creado para vivir la fe en soledad',
+                  'You Were Not Created to Live Faith Alone'
+                )}
+              </h1>
+              <span className="text-xs font-bold text-[#eb1339] uppercase tracking-widest block">
+                {t('Grupos de vida · Comunidad y Liderazgo', 'Life Groups · Community & Leadership')}
+              </span>
+            </div>
             <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-2xl">
               {t(
                 'Caminamos juntos bajo dirección pastoral, fortaleciendo a jóvenes, parejas, damas, hombres y niños conforme al diseño y la Palabra de Dios.',
@@ -329,20 +331,20 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
 
       {/* 2. DIRECCIÓN PASTORAL */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="rounded-3xl bg-slate-900 text-white overflow-hidden border border-slate-800 shadow-2xl">
+        <div className="rounded-3xl bg-[#f0f6fd] text-slate-900 overflow-hidden border border-[#306692]/20 shadow-lg">
           <div className="grid grid-cols-1 md:grid-cols-12 items-center">
             <div className="md:col-span-7 p-8 sm:p-10 lg:p-14 space-y-5 flex flex-col justify-center">
               <div className="space-y-1.5">
-                <div className="inline-flex items-center gap-2 text-rose-400 text-xs font-semibold uppercase tracking-widest">
+                <h2 className="text-3xl sm:text-4xl font-bold font-display text-[#306692] tracking-tight">
+                  {t('DIRECCIÓN PASTORAL', 'PASTORAL LEADERSHIP')}
+                </h2>
+                <div className="inline-flex items-center gap-2 text-[#eb1339] text-xs font-semibold uppercase tracking-widest">
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>{t('PASTORAS YURI ARENAS Y CECILIA CUERVO', 'PASTORS YURI ARENAS AND CECILIA CUERVO')}</span>
                 </div>
-                <h2 className="text-3xl sm:text-4xl font-bold font-display text-white tracking-tight">
-                  {t('DIRECCIÓN PASTORAL', 'PASTORAL LEADERSHIP')}
-                </h2>
               </div>
 
-              <p className="text-stone-300 text-sm sm:text-base leading-relaxed">
+              <p className="text-slate-700 text-sm sm:text-base leading-relaxed">
                 {t(
                   'Desde la partida de nuestro Pastor y Fundador Elberto Guzmán, la dirección de nuestra congregación fue asumida por nuestra Pastora Yuri junto con el apoyo de su madre la Pastora Cecilia. Juntas se han propuesto continuar hacia adelante con la obra del Señor, enfocadas en la guía y promesas que Dios ha dado a nuestra congregación. Siendo diligentes, obrando en obediencia, sabiduría y bajo la palabra de Dios para direccionar al equipo de líderes y servidores hacia el camino que nos lleve a ver el cumplimiento de las palabras de Dios.',
                   'Since the passing of our Pastor and Founder Elberto Guzmán, the leadership of our congregation has been assumed by our Pastor Yuri together with the support of her mother, Pastor Cecilia. Together they have purposed to press forward with the work of the Lord, focused on the guidance and promises God has given our congregation—being diligent, acting in obedience, wisdom, and under the Word of God to direct the team of leaders and servants toward the path that leads to the fulfillment of God’s promises.'
@@ -352,7 +354,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
               <div className="pt-2 flex flex-wrap gap-3">
                 <button
                   onClick={onOpenPrayerModal}
-                  className="px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl transition-colors"
+                  className="px-5 py-2.5 bg-[#eb1339] hover:bg-[#c90f30] text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer shadow-sm"
                 >
                   {t('Solicitar Oración Pastoral', 'Request Pastoral Prayer')}
                 </button>
@@ -360,16 +362,16 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                   href={`https://wa.me/${CHURCH_INFO.phoneClean}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-stone-200 border border-slate-700 text-xs font-semibold rounded-xl transition-colors inline-flex items-center gap-1.5"
+                  className="px-5 py-2.5 bg-white hover:bg-slate-50 text-[#306692] border border-[#306692]/25 text-xs font-semibold rounded-xl transition-colors inline-flex items-center gap-1.5"
                 >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
                   <span>WhatsApp</span>
                 </a>
               </div>
             </div>
 
             <div className="md:col-span-5 p-4 sm:p-6 md:pl-0 md:pr-8 md:py-8 flex items-center justify-center">
-              <div className="w-full rounded-2xl overflow-hidden border border-slate-700/60 shadow-2xl">
+              <div className="w-full rounded-2xl overflow-hidden border border-[#306692]/20 shadow-xl">
                 <GroupImageSlider
                   slides={pastoralSlides}
                   prevLabel={prevLabel}
@@ -385,7 +387,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
       {/* 3. GRUPOS DE VIDA: JÓVENES, PAREJAS, DAMAS, HOMBRES Y HOLY KIDS */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
         {/* Grupo de Jóvenes */}
-        <div className="rounded-3xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+        <div className="rounded-3xl bg-white border border-[#306692]/20 shadow-sm overflow-hidden">
           <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
             <div className="md:col-span-5 min-h-[260px]">
               <GroupImageSlider slides={youthSlides} prevLabel={prevLabel} nextLabel={nextLabel} />
@@ -393,12 +395,12 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
 
             <div className="md:col-span-7 p-8 sm:p-10 space-y-4 flex flex-col justify-center">
               <div className="space-y-1">
-                <span className="text-xs font-bold text-amber-600 uppercase tracking-widest block">
-                  {t('VIVIENDO PARA CRISTO, IMPACTANDO AL MUNDO', 'LIVING FOR CHRIST, IMPACTING THE WORLD')}
-                </span>
                 <h2 className="text-2xl sm:text-3xl font-bold font-display text-slate-900">
                   {t('GRUPO DE JÓVENES', 'YOUTH GROUP')}
                 </h2>
+                <span className="text-xs font-bold text-[#306692] uppercase tracking-widest block">
+                  {t('VIVIENDO PARA CRISTO, IMPACTANDO AL MUNDO', 'LIVING FOR CHRIST, IMPACTING THE WORLD')}
+                </span>
               </div>
 
               <p className="text-slate-600 text-sm sm:text-base leading-relaxed">
@@ -409,10 +411,10 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
               </p>
 
               <div className="flex flex-wrap gap-3 pt-1 text-xs">
-                <span className="px-3 py-1.5 rounded-lg bg-stone-100 border border-stone-200 font-semibold text-slate-800">
+                <span className="px-3 py-1.5 rounded-lg bg-[#f0f6fd] border border-[#306692]/20 font-semibold text-[#306692]">
                   {t('Jóvenes: 16 a 26 años', 'Youth: Ages 16–26')}
                 </span>
-                <span className="px-3 py-1.5 rounded-lg bg-stone-100 border border-stone-200 font-semibold text-slate-800">
+                <span className="px-3 py-1.5 rounded-lg bg-[#f0f6fd] border border-[#306692]/20 font-semibold text-[#306692]">
                   {t('Adultos Jóvenes: 26 a 36 años', 'Young Adults: Ages 26–36')}
                 </span>
               </div>
@@ -424,9 +426,9 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition-colors"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors"
                 >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
+                  <MessageCircle className="w-3.5 h-3.5" />
                   <span>{t('Unirme al Grupo de Jóvenes', 'Join Youth Group')}</span>
                 </a>
               </div>
@@ -435,19 +437,19 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
         </div>
 
         {/* Grupo de Parejas */}
-        <div className="rounded-3xl bg-stone-100 border border-stone-200 shadow-sm overflow-hidden">
+        <div className="rounded-3xl bg-[#f0f6fd] border border-[#306692]/20 shadow-sm overflow-hidden">
           <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
             <div className="md:col-span-7 p-8 sm:p-10 space-y-4 order-2 md:order-1 flex flex-col justify-center">
               <div className="space-y-1">
-                <span className="text-xs font-bold text-rose-600 uppercase tracking-widest block">
+                <h2 className="text-2xl sm:text-3xl font-bold font-display text-slate-900">
+                  {t('GRUPO DE PAREJAS', 'COUPLES GROUP')}
+                </h2>
+                <span className="text-xs font-bold text-[#eb1339] uppercase tracking-widest block">
                   {t(
                     'FORTALECIENDO MATRIMONIOS BAJO EL DISEÑO DE DIOS',
                     'STRENGTHENING MARRIAGES UNDER GOD’S DESIGN'
                   )}
                 </span>
-                <h2 className="text-2xl sm:text-3xl font-bold font-display text-slate-900">
-                  {t('GRUPO DE PAREJAS', 'COUPLES GROUP')}
-                </h2>
               </div>
 
               <p className="text-slate-700 text-sm sm:text-base leading-relaxed">
@@ -464,7 +466,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl transition-colors shadow-sm"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#eb1339] hover:bg-[#c90f30] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm"
                 >
                   <HeartHandshake className="w-4 h-4" />
                   <span>{t('Conectar con el Grupo de Parejas', 'Connect with Couples Group')}</span>
@@ -479,7 +481,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
         </div>
 
         {/* Grupo de Damas */}
-        <div className="rounded-3xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+        <div className="rounded-3xl bg-white border border-[#306692]/20 shadow-sm overflow-hidden">
           <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
             <div className="md:col-span-5 min-h-[260px]">
               <GroupImageSlider slides={womenSlides} prevLabel={prevLabel} nextLabel={nextLabel} />
@@ -487,12 +489,12 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
 
             <div className="md:col-span-7 p-8 sm:p-10 space-y-4 flex flex-col justify-center">
               <div className="space-y-1">
-                <span className="text-xs font-bold text-fuchsia-600 uppercase tracking-widest block">
-                  {t('MUJERES DE PODER', 'WOMEN OF POWER')}
-                </span>
                 <h2 className="text-2xl sm:text-3xl font-bold font-display text-slate-900">
                   {t('GRUPO DE DAMAS', 'WOMEN’S GROUP')}
                 </h2>
+                <span className="text-xs font-bold text-[#306692] uppercase tracking-widest block">
+                  {t('MUJERES DE PODER', 'WOMEN OF POWER')}
+                </span>
               </div>
 
               <p className="text-slate-600 text-sm sm:text-base leading-relaxed">
@@ -509,9 +511,9 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition-colors"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors"
                 >
-                  <Users className="w-3.5 h-3.5 text-fuchsia-400" />
+                  <Users className="w-3.5 h-3.5" />
                   <span>{t('Unirme al Grupo de Damas', 'Join Women’s Group')}</span>
                 </a>
               </div>
@@ -520,16 +522,16 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
         </div>
 
         {/* Grupo de Hombres */}
-        <div className="rounded-3xl bg-stone-100 border border-stone-200 shadow-sm overflow-hidden">
+        <div className="rounded-3xl bg-[#f0f6fd] border border-[#306692]/20 shadow-sm overflow-hidden">
           <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
             <div className="md:col-span-7 p-8 sm:p-10 space-y-4 order-2 md:order-1 flex flex-col justify-center">
               <div className="space-y-1">
-                <span className="text-xs font-bold text-blue-700 uppercase tracking-widest block">
-                  {t('HOMBRES DE VALOR', 'MEN OF VALOR')}
-                </span>
                 <h2 className="text-2xl sm:text-3xl font-bold font-display text-slate-900">
                   {t('GRUPO DE HOMBRES', 'MEN’S GROUP')}
                 </h2>
+                <span className="text-xs font-bold text-[#306692] uppercase tracking-widest block">
+                  {t('HOMBRES DE VALOR', 'MEN OF VALOR')}
+                </span>
               </div>
 
               <p className="text-slate-700 text-sm sm:text-base leading-relaxed">
@@ -546,9 +548,9 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition-colors shadow-sm"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm"
                 >
-                  <Shield className="w-3.5 h-3.5 text-sky-400" />
+                  <Shield className="w-3.5 h-3.5" />
                   <span>{t('Unirme al Grupo de Hombres', 'Join Men’s Group')}</span>
                 </a>
               </div>
@@ -561,7 +563,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
         </div>
 
         {/* Holy Kids */}
-        <div className="rounded-3xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+        <div className="rounded-3xl bg-white border border-[#306692]/20 shadow-sm overflow-hidden">
           <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
             <div className="md:col-span-5 min-h-[260px]">
               <GroupImageSlider slides={holyKidsSlides} prevLabel={prevLabel} nextLabel={nextLabel} />
@@ -569,12 +571,12 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
 
             <div className="md:col-span-7 p-8 sm:p-10 space-y-4 flex flex-col justify-center">
               <div className="space-y-1">
-                <span className="text-xs font-bold text-indigo-600 uppercase tracking-widest block">
-                  {t('ESCUELA INFANTIL', 'CHILDREN’S MINISTRY')}
-                </span>
                 <h2 className="text-2xl sm:text-3xl font-bold font-display text-slate-900">
                   HOLY KIDS
                 </h2>
+                <span className="text-xs font-bold text-[#306692] uppercase tracking-widest block">
+                  {t('ESCUELA INFANTIL', 'CHILDREN’S MINISTRY')}
+                </span>
               </div>
 
               <p className="text-slate-600 text-sm sm:text-base leading-relaxed">
@@ -591,7 +593,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl transition-colors shadow-sm"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm"
                 >
                   <Smile className="w-4 h-4" />
                   <span>{t('Más información de Holy Kids', 'Learn More About Holy Kids')}</span>
@@ -604,8 +606,8 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
 
       {/* 4. MENSAJE FINAL DE INVITACIÓN */}
       <section className="max-w-4xl mx-auto px-4 sm:px-6 text-center">
-        <div className="p-8 sm:p-10 rounded-3xl bg-slate-900 text-white border border-slate-800 shadow-lg">
-          <p className="font-serif italic text-lg sm:text-2xl text-stone-100 leading-relaxed">
+        <div className="p-8 sm:p-10 rounded-3xl bg-[#f0f6fd] text-[#306692] border border-[#306692]/25 shadow-sm">
+          <p className="font-display font-semibold text-lg sm:text-2xl leading-relaxed">
             {t(
               'Prepárate para iniciar un emocionante viaje hacia un servicio significativo y un compromiso más profundo con la obra de Nuestro Dios.',
               'Get ready to begin an exciting journey toward meaningful service and a deeper commitment to the work of Our God.'

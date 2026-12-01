@@ -68,18 +68,18 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
   return (
     <div className="space-y-12 lg:space-y-16 pb-20">
       {/* 1. BREADCRUMB + S.O.S HERO SHOWCASE (SEPARATED IMAGES + 100% EDITABLE TEXTS) */}
-      <section className="bg-stone-100 pt-8 pb-12 border-b border-slate-200">
+      <section className="bg-[#f0f6fd] bg-gradient-to-b from-[#f0f6fd] to-white pt-8 pb-12 border-b border-[#306692]/15">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
           <nav className="flex items-center gap-2 text-xs text-slate-500">
             <button
               type="button"
               onClick={() => onNavigate('nosotros')}
-              className="hover:text-slate-900 transition-colors cursor-pointer"
+              className="hover:text-[#eb1339] transition-colors cursor-pointer"
             >
               {t('Nosotros', 'About Us')}
             </button>
             <span>/</span>
-            <span className="text-rose-600 font-semibold">S.O.S</span>
+            <span className="text-[#eb1339] font-semibold">S.O.S</span>
           </nav>
 
           {/* Dark Editorial S.O.S Hero Banner matching user design with fully separated layers */}
@@ -171,7 +171,7 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
 
                   {/* Bottom Yellow Strip + Diagonal Red NEW Badge */}
                   <div className="relative bg-amber-300 px-4 py-1.5 flex items-center justify-center overflow-hidden">
-                    <span className="absolute -left-2 bottom-0.5 -rotate-12 bg-red-600 text-white text-[9px] font-black uppercase tracking-wider px-2.5 py-0.5 shadow-sm">
+                    <span className="absolute -left-2 bottom-0.5 -rotate-12 bg-[#eb1339] text-white text-[9px] font-black uppercase tracking-wider px-2.5 py-0.5 shadow-sm">
                       {lang === 'es'
                         ? SOS_SECTION_DATA.helplineBadgeEs
                         : SOS_SECTION_DATA.helplineBadgeEn}
@@ -275,16 +275,16 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
 
       {/* 2. FORMULARIO CONFIDENCIAL S.O.S (CONEXIÓN DIRECTA CON LA LÍNEA DE AYUDA) */}
       <section className="max-w-3xl mx-auto px-4 sm:px-6">
-        <div className="p-8 sm:p-10 rounded-3xl bg-white border border-slate-200 shadow-xl space-y-6">
+        <div className="p-8 sm:p-10 rounded-3xl bg-white border border-[#306692]/20 shadow-xl space-y-6">
           <div className="text-center space-y-2">
-            <span className="text-xs font-bold text-rose-600 uppercase tracking-widest">
-              S.O.S · {t('Oración Confidencial', 'Confidential Prayer')}
-            </span>
             <h2 className="text-2xl sm:text-3xl font-bold font-display text-slate-900">
               {lang === 'es'
                 ? SOS_SECTION_DATA.formTitleEs
                 : SOS_SECTION_DATA.formTitleEn}
             </h2>
+            <span className="text-xs font-bold text-[#eb1339] uppercase tracking-widest block">
+              S.O.S · {t('Oración Confidencial', 'Confidential Prayer')}
+            </span>
             <p className="text-slate-600 text-xs sm:text-sm max-w-lg mx-auto">
               {lang === 'es'
                 ? SOS_SECTION_DATA.formSubtitleEs
@@ -350,7 +350,7 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
                     placeholder={t('Nombre y apellido', 'First and last name')}
                     value={formData.fullName}
                     onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#eb1339]"
                   />
                 </div>
 
@@ -364,7 +364,7 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
                     placeholder="+57 300 000 0000"
                     value={formData.phone}
                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#eb1339]"
                   />
                 </div>
               </div>
@@ -379,7 +379,7 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
                     placeholder="correo@ejemplo.com"
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#eb1339]"
                   />
                 </div>
 
@@ -395,7 +395,7 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
                         reason: e.target.value as PastoralCareRequest['reason'],
                       })
                     }
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500 bg-white"
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#eb1339] bg-white"
                   >
                     <option value="Oración">
                       {t('Petición de oración', 'Prayer request')}
@@ -426,12 +426,12 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
                     'Escríbenos con confianza el tema por el cual deseas que oremos...',
                     'Share openly what you would like us to pray with you about...'
                   )}
-                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#eb1339]"
                 />
               </div>
 
-              <div className="p-3 bg-stone-50 rounded-xl border border-stone-200 flex items-center gap-2 text-xs text-slate-600">
-                <Lock className="w-4 h-4 text-slate-400 shrink-0" />
+              <div className="p-3 bg-[#f0f6fd] rounded-xl border border-[#306692]/20 flex items-center gap-2 text-xs text-slate-700">
+                <Lock className="w-4 h-4 text-[#306692] shrink-0" />
                 <span>
                   {t(
                     'Tu petición será tratada con absoluta reserva por el equipo pastoral de En el Lugar Santísimo.',

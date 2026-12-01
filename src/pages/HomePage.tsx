@@ -1,14 +1,22 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { PageId } from '../types';
-import { HOME_SECTION_DATA } from '../data/churchData';
+import {
+  CHURCH_INFO,
+  HOME_SECTION_DATA,
+  PROPHETIC_WORD_5787,
+} from '../data/churchData';
 import { useLanguage } from '../context/LanguageContext';
 import { motion, useMotionValue, useSpring } from 'motion/react';
 import {
   MapPin,
   Radio,
   Clock,
-  ArrowRight,
+  MessageCircle,
   Sparkles,
+  Video,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
 
 interface InteractiveParallaxCardProps {
@@ -22,7 +30,7 @@ interface InteractiveParallaxCardProps {
 const InteractiveParallaxCard: React.FC<InteractiveParallaxCardProps> = ({
   imageSrc,
   imageAlt,
-  overlayClassName = 'bg-gradient-to-r from-slate-950/90 via-slate-950/75 to-slate-950/60',
+  overlayClassName = 'bg-gradient-to-r from-[#1c3e5b]/90 via-[#306692]/75 to-[#306692]/55',
   containerClassName = '',
   children,
 }) => {
@@ -79,11 +87,18 @@ export const HomePage: React.FC<HomePageProps> = ({
   onOpenPrayerModal,
 }) => {
   const { lang, t } = useLanguage();
+  const [copiedMeet, setCopiedMeet] = useState(false);
+
+  const handleCopyMeet = () => {
+    navigator.clipboard.writeText(CHURCH_INFO.googleMeetMorningPrayer);
+    setCopiedMeet(true);
+    setTimeout(() => setCopiedMeet(false), 2000);
+  };
 
   return (
-    <div className="space-y-16 lg:space-y-24 pb-20">
-      {/* 1. HERO SECTION (IMAGEN DE FONDO CON MOVIMIENTO AL PASAR EL CURSOR) */}
-      <section className="relative pt-6 sm:pt-10 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">
+    <div className="bg-white">
+      {/* 1. HERO SECTION FULL-BLEED (IMAGEN DE FONDO OCUPA TODO EL ESPACIO COMO NUESTRA MISIÓN) */}
+      <section className="w-full">
         <InteractiveParallaxCard
           imageSrc={HOME_SECTION_DATA.heroBackgroundImage}
           imageAlt={
@@ -91,98 +106,102 @@ export const HomePage: React.FC<HomePageProps> = ({
               ? HOME_SECTION_DATA.heroBackgroundAltEs
               : HOME_SECTION_DATA.heroBackgroundAltEn
           }
-          overlayClassName="bg-gradient-to-r from-slate-950/90 via-slate-950/75 to-slate-950/55 after:content-[''] after:absolute after:inset-0 after:bg-gradient-to-t after:from-slate-950/85 after:via-transparent after:to-slate-950/40"
-          containerClassName="rounded-3xl shadow-2xl border border-slate-800 bg-slate-950"
+          overlayClassName="bg-gradient-to-r from-[#1a3a56]/90 via-[#306692]/75 to-[#306692]/50 after:content-[''] after:absolute after:inset-0 after:bg-gradient-to-t after:from-[#17334c]/85 after:via-transparent after:to-[#306692]/35"
+          containerClassName="w-full bg-[#306692]"
         >
-          {/* Editable Hero Copy & Actions Overlaid on Background */}
-          <div className="p-6 sm:p-10 lg:p-16 space-y-7 max-w-4xl">
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-white/10 backdrop-blur-md border border-white/20 rounded-full text-xs font-semibold text-rose-200">
-              <span className="w-2 h-2 rounded-full bg-rose-500" />
-              <span>
-                {lang === 'es'
-                  ? HOME_SECTION_DATA.eyebrowEs
-                  : HOME_SECTION_DATA.eyebrowEn}
-              </span>
-            </div>
-
-            <h1 className="text-3xl sm:text-5xl lg:text-6xl font-bold font-display tracking-tight text-white leading-[1.12] text-balance drop-shadow-sm">
-              {lang === 'es'
-                ? HOME_SECTION_DATA.titleStartEs
-                : HOME_SECTION_DATA.titleStartEn}
-              <span className="text-transparent bg-clip-text bg-gradient-to-r from-rose-400 to-amber-300">
-                {lang === 'es'
-                  ? HOME_SECTION_DATA.titleHighlightEs
-                  : HOME_SECTION_DATA.titleHighlightEn}
-              </span>
-              {lang === 'es'
-                ? HOME_SECTION_DATA.titleEndEs
-                : HOME_SECTION_DATA.titleEndEn}
-            </h1>
-
-            <p className="text-sm sm:text-lg text-stone-100/95 leading-relaxed max-w-3xl">
-              {lang === 'es'
-                ? HOME_SECTION_DATA.introEs
-                : HOME_SECTION_DATA.introEn}
-            </p>
-
-            {/* Quick action buttons */}
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => onNavigate('ruta-de-crecimiento')}
-                className="px-6 py-3.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-sm font-semibold transition-all shadow-lg flex items-center gap-2 cursor-pointer"
-              >
-                <span>{t('Ruta de Crecimiento', 'Growth Track')}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onNavigate('en-vivo')}
-                className="px-5 py-3.5 bg-white/95 hover:bg-white text-slate-900 rounded-xl text-sm font-semibold transition-all shadow-md flex items-center gap-2 cursor-pointer"
-              >
-                <Radio className="w-4 h-4 text-rose-600" />
-                <span>{t('En Vivo', 'Live')}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenPrayerModal}
-                className="px-5 py-3.5 bg-white/10 hover:bg-white/20 backdrop-blur-md text-white border border-white/25 rounded-xl text-sm font-semibold transition-all cursor-pointer"
-              >
-                {t('Pedir Oración', 'Request Prayer')}
-              </button>
-            </div>
-
-            {/* 3 Quick operational badges */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-white/15">
-              <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/60 backdrop-blur-md border border-white/15">
-                <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="text-xs font-bold text-white block">
-                    {t('Domingos 10:30 a. m.', 'Sundays 10:30 a. m.')}
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 lg:py-28">
+            <div className="space-y-6 max-w-4xl">
+              <div className="space-y-2.5">
+                <h1 className="text-3xl sm:text-5xl lg:text-6xl font-bold font-display tracking-tight text-white leading-[1.12] text-balance drop-shadow-sm">
+                  {lang === 'es'
+                    ? HOME_SECTION_DATA.titleStartEs
+                    : HOME_SECTION_DATA.titleStartEn}
+                  <span className="text-[#f0f6fd] underline decoration-[#eb1339]/80 decoration-4 underline-offset-8">
+                    {lang === 'es'
+                      ? HOME_SECTION_DATA.titleHighlightEs
+                      : HOME_SECTION_DATA.titleHighlightEn}
                   </span>
-                  <span className="text-[11px] text-stone-300">
-                    {t('Reunión General familiar', 'Family General Service')}
+                  {lang === 'es'
+                    ? HOME_SECTION_DATA.titleEndEs
+                    : HOME_SECTION_DATA.titleEndEn}
+                </h1>
+
+                <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-[#f0f6fd]">
+                  <Sparkles className="w-3.5 h-3.5 text-[#f0f6fd]" />
+                  <span>
+                    {lang === 'es'
+                      ? HOME_SECTION_DATA.eyebrowEs
+                      : HOME_SECTION_DATA.eyebrowEn}
                   </span>
                 </div>
               </div>
 
-              <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/60 backdrop-blur-md border border-white/15">
-                <MapPin className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="text-xs font-bold text-white block">Av. Calle 24 #72b–30</span>
-                  <span className="text-[11px] text-stone-300">Bogotá, Colombia</span>
-                </div>
+              <p className="text-sm sm:text-lg text-[#f0f6fd]/95 leading-relaxed max-w-3xl">
+                {lang === 'es'
+                  ? HOME_SECTION_DATA.introEs
+                  : HOME_SECTION_DATA.introEn}
+              </p>
+
+              {/* Quick action buttons */}
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <a
+                  href={`https://wa.me/${CHURCH_INFO.phoneClean}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-6 py-3.5 bg-[#eb1339] hover:bg-[#c90f30] text-white rounded-xl text-sm font-semibold transition-all shadow-lg flex items-center gap-2"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{t('Conéctate con nosotros', 'Connect with us')}</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => onNavigate('en-vivo')}
+                  className="px-5 py-3.5 bg-white hover:bg-[#f0f6fd] text-[#306692] rounded-xl text-sm font-semibold transition-all shadow-md flex items-center gap-2 cursor-pointer"
+                >
+                  <Radio className="w-4 h-4 text-[#eb1339]" />
+                  <span>{t('En Vivo', 'Live')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onOpenPrayerModal}
+                  className="px-5 py-3.5 bg-white/15 hover:bg-white/25 backdrop-blur-md text-white border border-white/30 rounded-xl text-sm font-semibold transition-all cursor-pointer"
+                >
+                  {t('Pedir Oración', 'Request Prayer')}
+                </button>
               </div>
 
-              <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/60 backdrop-blur-md border border-white/15">
-                <Radio className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                <div>
-                  <span className="text-xs font-bold text-white block">
-                    {t('Presencial y En Vivo', 'In-Person & Live')}
-                  </span>
-                  <span className="text-[11px] text-stone-300">YouTube y TikTok</span>
+              {/* 3 Quick operational cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-white/20">
+                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[#1a3954]/65 backdrop-blur-md border border-white/20">
+                  <Clock className="w-4 h-4 text-[#f0f6fd] shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-xs font-bold text-white block">
+                      {t('Domingos 10:30 a. m.', 'Sundays 10:30 a. m.')}
+                    </span>
+                    <span className="text-[11px] text-[#f0f6fd]/85">
+                      {t('Reunión General familiar', 'Family General Service')}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[#1a3954]/65 backdrop-blur-md border border-white/20">
+                  <MapPin className="w-4 h-4 text-[#f0f6fd] shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-xs font-bold text-white block">Av. Calle 24 #72b–30</span>
+                    <span className="text-[11px] text-[#f0f6fd]/85">Bogotá, Colombia</span>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[#1a3954]/65 backdrop-blur-md border border-white/20">
+                  <Radio className="w-4 h-4 text-[#f0f6fd] shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-xs font-bold text-white block">
+                      {t('Presencial y En Vivo', 'In-Person & Live')}
+                    </span>
+                    <span className="text-[11px] text-[#f0f6fd]/85">YouTube y TikTok</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -190,20 +209,20 @@ export const HomePage: React.FC<HomePageProps> = ({
         </InteractiveParallaxCard>
       </section>
 
-      {/* 2. NUESTRA MISIÓN */}
-      <section className="relative bg-slate-900 text-white py-16 lg:py-20 overflow-hidden">
-        <div className="absolute top-0 right-1/4 w-96 h-96 bg-rose-600/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 text-center space-y-6 relative z-10">
-          <div className="inline-flex items-center gap-2 text-rose-400 text-xs font-semibold uppercase tracking-widest">
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>{t('Propósito de Casa', 'Our House Purpose')}</span>
+      {/* 2. NUESTRA MISIÓN (ANCHO COMPLETO EN TONO CLARO DE LA PALETA #f0f6fd) */}
+      <section className="relative bg-[#f0f6fd] text-slate-800 py-16 lg:py-20 border-y border-[#306692]/15">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 text-center space-y-6">
+          <div className="space-y-1.5">
+            <h2 className="text-3xl sm:text-4xl font-bold font-display tracking-tight text-[#306692]">
+              {t('NUESTRA MISIÓN', 'OUR MISSION')}
+            </h2>
+            <div className="inline-flex items-center gap-2 text-[#eb1339] text-xs font-bold uppercase tracking-widest">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{t('Propósito de Casa', 'Our House Purpose')}</span>
+            </div>
           </div>
 
-          <h2 className="text-3xl sm:text-4xl font-bold font-display tracking-tight text-white">
-            {t('NUESTRA MISIÓN', 'OUR MISSION')}
-          </h2>
-
-          <div className="space-y-4 text-stone-300 text-base sm:text-lg leading-relaxed font-light">
+          <div className="space-y-4 text-slate-700 text-base sm:text-lg leading-relaxed">
             <p>
               {t(
                 'Nuestra misión es encontrar y llevar a las personas a un encuentro íntimo y reconciliación genuina con el Padre y consigo mismos. Esto lo haremos a través del discipulado y formación, mediante el cual conduciremos al nuevo hijo e hija a la estatura del Señor Jesucristo, en carácter, verdad y amor.',
@@ -216,7 +235,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 'Our goal is to help you become more like Jesus Christ, living with authenticity, truth, and love in your daily life. We are passionate about sharing the wonderful presence of the Holy Spirit and inspiring a deep passion for Him through sincere and heartfelt worship.'
               )}
             </p>
-            <p className="font-medium text-white">
+            <p className="font-semibold text-[#1d405d]">
               {t(
                 'En nuestra comunidad, nos centramos en la Biblia, en Jesucristo y en cumplir la Gran Comisión a través de misiones significativas para expandir el Reino de Dios. ¡Únete a nosotros en esta travesía espiritual llena de amor y propósito!',
                 'In our community, we focus on the Bible, on Jesus Christ, and on fulfilling the Great Commission through meaningful missions to expand the Kingdom of God. Join us on this spiritual journey full of love and purpose!'
@@ -226,185 +245,223 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* 3. NUESTRA VISIÓN Y PALABRA PROFÉTICA */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
-        <div className="text-center max-w-3xl mx-auto space-y-3">
-          <span className="text-xs font-semibold text-rose-600 uppercase tracking-widest">
-            {t('Hacia donde vamos', 'Where We Are Going')}
-          </span>
-          <h2 className="text-3xl sm:text-4xl font-bold font-display text-slate-900 tracking-tight">
-            {t('NUESTRA VISIÓN', 'OUR VISION')}
-          </h2>
-          <p className="text-slate-600 text-sm sm:text-base leading-relaxed">
+      {/* 3. NUESTRA VISIÓN (FONDO BLANCO #ffffff) */}
+      <section className="bg-white py-16 lg:py-20">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 text-center space-y-4">
+          <div className="space-y-1.5">
+            <h2 className="text-3xl sm:text-4xl font-bold font-display text-[#306692] tracking-tight">
+              {t('NUESTRA VISIÓN', 'OUR VISION')}
+            </h2>
+            <span className="text-xs font-bold text-[#eb1339] uppercase tracking-widest block">
+              {t('Hacia donde vamos', 'Where We Are Going')}
+            </span>
+          </div>
+          <p className="text-slate-700 text-base sm:text-lg leading-relaxed">
             {t(
               'Soñamos con expandirnos y conquistar nuestra ciudad, nación y el mundo para Cristo, llevando el avivamiento del Espíritu Santo a través de la adoración sincera, el crecimiento en la Palabra y el uso de los dones espirituales. Visualizamos una comunidad comprometida en formar y equipar al cuerpo de Cristo, avanzando en el propósito eterno de Dios. Nuestro anhelo es cumplir la Gran Comisión, haciendo discípulos en todas las naciones, bautizándolos y enseñándoles a vivir conforme a los principios del Reino de Dios, transformando vidas y generaciones para Su gloria.',
               'We dream of expanding and winning our city, nation, and the world for Christ, bringing the revival of the Holy Spirit through sincere worship, growth in the Word, and the use of spiritual gifts. We envision a community committed to training and equipping the body of Christ, advancing in God’s eternal purpose. Our longing is to fulfill the Great Commission, making disciples in all nations, baptizing them, and teaching them to live according to the principles of the Kingdom of God, transforming lives and generations for His glory.'
             )}
           </p>
         </div>
+      </section>
 
-        {/* Palabra Profética Highlight Card (Puntos 1 al 5 con imagen interactiva de fondo) */}
-        <div className="rounded-3xl overflow-hidden border border-slate-200 shadow-xl max-w-5xl mx-auto bg-white">
-          <InteractiveParallaxCard
-            imageSrc={HOME_SECTION_DATA.propheticBackgroundImage}
-            imageAlt={
-              lang === 'es'
-                ? HOME_SECTION_DATA.propheticBackgroundAltEs
-                : HOME_SECTION_DATA.propheticBackgroundAltEn
-            }
-            overlayClassName="bg-gradient-to-b from-slate-950/85 via-slate-950/75 to-slate-950/88"
-            containerClassName="bg-slate-950 text-white"
-          >
-            <div className="p-8 sm:p-10 space-y-6">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/15 pb-6">
-                <div className="space-y-1.5">
-                  <span className="text-xs font-bold text-rose-400 uppercase tracking-widest block">
-                    {t('Palabra Profética', 'Prophetic Word')}
-                  </span>
-                  <h3 className="text-2xl sm:text-3xl font-bold font-display text-white tracking-tight">
-                    {t(
-                      'PALABRA PROFÉTICA AÑO HEBREO 5785-5786 (2025-2026)',
-                      'PROPHETIC WORD HEBREW YEAR 5785-5786 (2025-2026)'
-                    )}
+      {/* 4. PALABRA PROFÉTICA 5786 -> 5787 FULL-BLEED Y UNIFICADA CON DECLARACIÓN FINAL */}
+      <section className="w-full">
+        <InteractiveParallaxCard
+          imageSrc={HOME_SECTION_DATA.propheticBackgroundImage}
+          imageAlt={
+            lang === 'es'
+              ? HOME_SECTION_DATA.propheticBackgroundAltEs
+              : HOME_SECTION_DATA.propheticBackgroundAltEn
+          }
+          overlayClassName="bg-gradient-to-b from-[#1a3954]/90 via-[#244e73]/85 to-[#163148]/92"
+          containerClassName="w-full bg-[#306692] text-white"
+        >
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 space-y-10">
+            {/* Header (Title first, subtitle below) */}
+            <div className="text-center max-w-3xl mx-auto space-y-2.5 border-b border-white/20 pb-8">
+              <h2 className="text-3xl sm:text-5xl font-extrabold font-display text-white tracking-tight text-balance">
+                {lang === 'es'
+                  ? PROPHETIC_WORD_5787.titleEs
+                  : PROPHETIC_WORD_5787.titleEn}
+              </h2>
+              <p className="text-base sm:text-xl font-bold font-display text-[#f0f6fd] tracking-wide">
+                {lang === 'es'
+                  ? PROPHETIC_WORD_5787.subtitleEs
+                  : PROPHETIC_WORD_5787.subtitleEn}
+              </p>
+              <span className="text-xs font-bold text-[#f0f6fd]/85 uppercase tracking-widest block pt-1">
+                {lang === 'es'
+                  ? PROPHETIC_WORD_5787.eyebrowEs
+                  : PROPHETIC_WORD_5787.eyebrowEn}
+              </span>
+            </div>
+
+            {/* Opening Declaration */}
+            <div className="max-w-4xl mx-auto rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 sm:p-8 space-y-3 text-sm sm:text-base text-[#f0f6fd] leading-relaxed">
+              {(lang === 'es'
+                ? PROPHETIC_WORD_5787.openingEs
+                : PROPHETIC_WORD_5787.openingEn
+              ).map((line, idx) => (
+                <p
+                  key={idx}
+                  className={idx === 2 ? 'font-bold text-white text-base sm:text-lg' : ''}
+                >
+                  {line}
+                </p>
+              ))}
+            </div>
+
+            {/* 9 Fruit Prophetic Declarations */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {PROPHETIC_WORD_5787.fruitSections.map((item) => (
+                <div
+                  key={item.titleEs}
+                  className="rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 space-y-3"
+                >
+                  <h3 className="text-lg font-extrabold font-display text-white tracking-wide border-b border-white/20 pb-2">
+                    {lang === 'es' ? item.titleEs : item.titleEn}
                   </h3>
+                  <div className="space-y-2 text-xs sm:text-sm text-[#f0f6fd]/95 leading-relaxed">
+                    {(lang === 'es' ? item.linesEs : item.linesEn).map((line, i) => (
+                      <p key={i}>{line}</p>
+                    ))}
+                  </div>
                 </div>
-                <span className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-white/10 backdrop-blur-md border border-white/20 text-amber-200 shrink-0 self-start md:self-center">
-                  {t('Basada en Zacarías 4:1-14', 'Based on Zechariah 4:1-14')}
-                </span>
-              </div>
+              ))}
+            </div>
 
-              <div className="space-y-6">
-                <div className="space-y-2">
-                  <h4 className="text-lg font-bold font-display text-white">
-                    {t(
-                      '1. Un año para recordar quién es el único Dios.',
-                      '1. A year to remember who the one true God is.'
-                    )}
-                  </h4>
-                  <p className="text-sm sm:text-base text-stone-100/95 leading-relaxed">
-                    <strong className="font-serif italic text-amber-200">
-                      {t(
-                        '“Un año para recordar que solo hay un Dios y un Señor.”',
-                        '“A year to remember that there is only one God and one Lord.”'
-                      )}
-                    </strong>{' '}
-                    {t(
-                      'La tierra misma dará testimonio con sus sacudidas, para derribar la altivez de los hombres, y muchos levantarán la mirada al cielo, reconociendo que solo del Señor viene la ayuda. Él es el Creador que sostiene el mundo con su amor desde el principio, y ese amor es para salvación.',
-                      'The earth itself will bear witness with its shaking, to bring down human pride, and many will lift their eyes to heaven, recognizing that help comes only from the Lord. He is the Creator who sustains the world with His love from the beginning, and that love brings salvation.'
-                    )}
-                  </p>
-                </div>
-
-                <div className="pt-5 border-t border-white/15 space-y-2">
-                  <h4 className="text-lg font-bold font-display text-white">
-                    {t(
-                      '2. El candelabro de oro y la plenitud del Espíritu.',
-                      '2. The golden lampstand and the fullness of the Spirit.'
-                    )}
-                  </h4>
-                  <p className="text-sm sm:text-base text-stone-100/95 leading-relaxed">
-                    {t(
-                      'El candelabro de oro con siete lámparas, Dios encendiendo Su iglesia para brillar con la plenitud de su Espíritu en medio de la oscuridad. El aceite fresco de los olivos fluirá continuamente proveyendo abundancia de vino y aceite del Espíritu Santo, no faltará el aceite en este nuevo ciclo. Este es un año para caminar en Fe en la luz del Espíritu y llevar su resplandor a las naciones siendo portadores de promesas porque, el Dios cumplidor de promesas irá adelante de nosotros, somos los escogidos nacidos de la promesa para mostrar su Gloria.',
-                      'The golden lampstand with seven lamps: God igniting His church to shine with the fullness of His Spirit in the midst of darkness. Fresh olive oil will flow continuously, providing abundance of new wine and oil of the Holy Spirit; oil will not run out in this new cycle. This is a year to walk by faith in the light of the Spirit and carry His radiance to the nations as bearers of promises, because the promise-keeping God goes before us—we are the chosen ones born of the promise to display His Glory.'
-                    )}
-                  </p>
-                </div>
-
-                <div className="pt-5 border-t border-white/15 space-y-2">
-                  <h4 className="text-lg font-bold font-display text-white">
-                    {t(
-                      '3. Un nuevo ciclo familiar y ministerial.',
-                      '3. A new family and ministry cycle.'
-                    )}
-                  </h4>
-                  <p className="text-sm sm:text-base text-stone-100/95 leading-relaxed">
-                    {t(
-                      'El Señor despierta a las familias y las trae del exilio para completar su propósito eterno. Tiempo de caminar en los sueños de Dios obedecer su voz y moverse en su voluntad perfecta. Los montes de oposición son allanados y convertidos en polvo todos los obstáculos. El soplo de Dios hará y el Ángel dice, no será con fuerza ni con poder humano, sino con su Espíritu, dice el Señor de los ejércitos.',
-                      'The Lord awakens families and brings them back from exile to complete His eternal purpose. A time to walk in God’s dreams, obey His voice, and move in His perfect will. Mountains of opposition are leveled and every obstacle turned to dust. The breath of God will act, and the Angel declares: not by might nor by human power, but by My Spirit, says the Lord of Hosts.'
-                    )}
-                  </p>
-                </div>
-
-                <div className="pt-5 border-t border-white/15 space-y-2">
-                  <h4 className="text-lg font-bold font-display text-white">
-                    {t('4. La obra será completada.', '4. The work will be completed.')}
-                  </h4>
-                  <p className="text-sm sm:text-base text-stone-100/95 leading-relaxed">
-                    {t(
-                      'Así como Zorobabel puso el fundamento del templo y también colocó la piedra final, el Señor te recuerda hoy: ',
-                      'Just as Zerubbabel laid the foundation of the temple and also set the capstone, the Lord reminds you today: '
-                    )}
-                    <em className="font-serif text-amber-200">
-                      {t(
-                        '“La obra que Yo comencé, Yo mismo la terminaré.”',
-                        '“The work that I began, I Myself will finish.”'
-                      )}
-                    </em>{' '}
-                    {t(
-                      'Los que despreciaron los pequeños comienzos de esta casa verán con gozo la obra terminada. El grito de victoria será: ',
-                      'Those who despised the small beginnings of this house will rejoice to see the finished work. The shout of victory will be: '
-                    )}
-                    <em className="font-serif text-amber-200">
-                      {t(
-                        '«Gritos de alabanza por su belleza.»',
-                        '“Shouts of praise for its beauty.”'
-                      )}
-                    </em>{' '}
-                    {t(
-                      'Lo que parecía imposible será posible. No con manos humanas sino con espíritu renovado alineados en su gloria por el Espíritu Santo.',
-                      'What seemed impossible will become possible. Not by human hands, but with a renewed spirit aligned with His glory by the Holy Spirit.'
-                    )}
-                  </p>
-                </div>
-
-                <div className="pt-5 border-t border-white/15 space-y-2">
-                  <h4 className="text-lg font-bold font-display text-white">
-                    {t('5. Gracia de Dios.', '5. Grace of God.')}
-                  </h4>
-                  <p className="text-sm sm:text-base text-stone-100/95 leading-relaxed">
-                    {t(
-                      'El favor de Dios estará con nosotros, no temeremos a nada ni a nadie y por causa de su nombre, levantamos bandera y multitudes correrán hacia nosotros. Se levantarán generaciones que dirán: ',
-                      'God’s favor will be with us; we will fear nothing and no one, and for His name’s sake we raise a banner and multitudes will run toward us. Generations will rise saying: '
-                    )}
-                    <em className="font-serif text-amber-200">
-                      {t('“Solo al Señor serviremos.”', '“We will serve only the Lord.”')}
-                    </em>{' '}
-                    {t(
-                      'y queremos estar con ustedes. Fuimos llamados por Dios no por los hombres. Nacidos para servir. Los Ángeles de Dios estarán a nuestro servicio, nos acompañarán y ayudarán siempre con todos los que amamos.',
-                      'and we want to be with you. We were called by God, not by men. Born to serve. The Angels of God will be at our service, accompanying and helping us always with everyone we love.'
-                    )}
-                  </p>
-                </div>
+            {/* Y VEO ALGO MÁS */}
+            <div className="max-w-4xl mx-auto rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 sm:p-8 space-y-3">
+              <h3 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-wide">
+                {lang === 'es'
+                  ? PROPHETIC_WORD_5787.andISeeMore.titleEs
+                  : PROPHETIC_WORD_5787.andISeeMore.titleEn}
+              </h3>
+              <div className="space-y-2.5 text-sm sm:text-base text-[#f0f6fd]/95 leading-relaxed">
+                {(lang === 'es'
+                  ? PROPHETIC_WORD_5787.andISeeMore.linesEs
+                  : PROPHETIC_WORD_5787.andISeeMore.linesEn
+                ).map((line, i) => (
+                  <p key={i}>{line}</p>
+                ))}
               </div>
             </div>
-          </InteractiveParallaxCard>
 
-          <div className="p-6 sm:p-8 bg-stone-50 border-t border-stone-200 space-y-2">
-            <h4 className="text-base sm:text-lg font-bold font-display text-rose-700">
-              {t('Declaración Final.', 'Final Declaration.')}
-            </h4>
-            <div className="text-sm sm:text-base text-slate-800 leading-relaxed space-y-1">
-              <p>
-                {t(
-                  'Este aniversario abre un nuevo tiempo para la iglesia.',
-                  'This anniversary opens a new season for the church.'
-                )}
-              </p>
-              <p>
-                {t(
-                  'El Espíritu Santo está encendiendo el candelabro de oro, llenando con su aceite fresco, iluminando con su gloria y completando la obra. No será por la fuerza ni por el poder humano, ',
-                  'The Holy Spirit is lighting the golden lampstand, filling with fresh oil, illuminating with His glory, and completing the work. Not by might nor by human power, '
-                )}
-                <strong className="text-slate-950">
-                  {t('¡SINO POR SU ESPÍRITU!', 'BUT BY HIS SPIRIT!')}
-                </strong>
-              </p>
-              <p className="font-semibold text-rose-700 pt-1">
-                {t(
-                  '¡Un año de gracia, abundancia y victoria en Cristo Jesús!',
-                  'A year of grace, abundance, and victory in Christ Jesus!'
-                )}
-              </p>
+            {/* DECLARACIÓN FINAL (UNIFICADA DENTRO DE LA MISMA PALABRA PROFÉTICA) */}
+            <div className="max-w-4xl mx-auto rounded-2xl bg-[#306692]/80 backdrop-blur-md border border-white/30 p-6 sm:p-10 space-y-4 shadow-xl">
+              <h3 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-wide">
+                {lang === 'es'
+                  ? PROPHETIC_WORD_5787.finalDeclaration.titleEs
+                  : PROPHETIC_WORD_5787.finalDeclaration.titleEn}
+              </h3>
+              <div className="space-y-2.5 text-sm sm:text-base text-[#f0f6fd] leading-relaxed">
+                {(lang === 'es'
+                  ? PROPHETIC_WORD_5787.finalDeclaration.linesEs
+                  : PROPHETIC_WORD_5787.finalDeclaration.linesEn
+                ).map((line, i) => (
+                  <p key={i}>{line}</p>
+                ))}
+              </div>
+
+              <div className="pt-4 border-t border-white/25 space-y-3 text-center">
+                <p className="text-sm sm:text-base font-bold font-display text-white">
+                  {lang === 'es'
+                    ? PROPHETIC_WORD_5787.finalDeclaration.closingBannerEs
+                    : PROPHETIC_WORD_5787.finalDeclaration.closingBannerEn}
+                </p>
+                <p className="text-sm sm:text-base text-[#f0f6fd]">
+                  {lang === 'es'
+                    ? PROPHETIC_WORD_5787.finalDeclaration.closingShoutEs
+                    : PROPHETIC_WORD_5787.finalDeclaration.closingShoutEn}
+                </p>
+                <p className="text-lg sm:text-2xl font-black font-display text-white tracking-tight pt-1">
+                  {lang === 'es'
+                    ? PROPHETIC_WORD_5787.finalDeclaration.closingStampEs
+                    : PROPHETIC_WORD_5787.finalDeclaration.closingStampEn}
+                </p>
+              </div>
+            </div>
+          </div>
+        </InteractiveParallaxCard>
+      </section>
+
+      {/* 5. SALA VIRTUAL DE ORACIÓN MATUTINA (MOVIDA DESDE EN VIVO AL FINAL DE NOSOTROS) */}
+      <section className="bg-white py-16 lg:py-20">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="p-8 sm:p-12 rounded-3xl bg-[#f0f6fd] text-slate-900 border border-[#306692]/20 shadow-sm">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+              <div className="lg:col-span-8 space-y-4">
+                <div className="space-y-1.5">
+                  <h2 className="text-2xl sm:text-4xl font-bold font-display text-[#306692]">
+                    {t('Oración de la Mañana', 'Morning Prayer')}
+                  </h2>
+                  <p className="text-lg sm:text-xl font-semibold font-display text-[#eb1339]">
+                    {t(
+                      'Comienza el día entrando en el Lugar Santísimo',
+                      'Start Your Day Entering the Most Holy Place'
+                    )}
+                  </p>
+                </div>
+
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white text-[#306692] text-xs font-semibold border border-[#306692]/20">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>{t('Martes a Viernes · 7:00 a. m.', 'Tuesday to Friday · 7:00 AM')}</span>
+                </div>
+
+                <p className="text-slate-700 text-sm sm:text-base leading-relaxed max-w-2xl">
+                  {t(
+                    'Un espacio virtual íntimo para consagrar las primeras horas del día, entregando en las manos del Padre nuestros hogares, empleos, estudios y proyectos. No salgas a la batalla sin la armadura de la oración.',
+                    'An intimate virtual space to consecrate the first hours of your day, placing our homes, jobs, studies, and projects in the Father’s hands.'
+                  )}
+                </p>
+
+                <div className="flex flex-wrap items-center gap-3 pt-2">
+                  <a
+                    href={CHURCH_INFO.googleMeetMorningPrayer}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-6 py-3 bg-[#306692] hover:bg-[#245075] text-white font-bold text-xs rounded-xl transition-colors shadow-sm flex items-center gap-2"
+                  >
+                    <Video className="w-4 h-4" />
+                    <span>{t('Unirme ahora en Google Meet', 'Join now on Google Meet')}</span>
+                    <ExternalLink className="w-3.5 h-3.5 opacity-85" />
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={handleCopyMeet}
+                    className="px-4 py-3 bg-white hover:bg-slate-50 text-[#306692] border border-[#306692]/25 font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedMeet ? (
+                      <>
+                        <Check className="w-4 h-4 text-emerald-600" />
+                        <span>{t('Enlace copiado al portapapeles', 'Link copied to clipboard')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        <span>{t('Copiar enlace de Google Meet', 'Copy Google Meet link')}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-4 bg-white p-6 rounded-2xl border border-[#306692]/20 space-y-3 shadow-sm">
+                <span className="text-xs font-mono text-[#306692] block font-bold">
+                  {t('ENLACE DIRECTO MEET:', 'DIRECT MEET LINK:')}
+                </span>
+                <p className="font-mono text-xs text-slate-800 bg-[#f0f6fd] p-3 rounded-lg border border-[#306692]/15 break-all select-all">
+                  {CHURCH_INFO.googleMeetMorningPrayer}
+                </p>
+                <p className="text-[11px] text-slate-600">
+                  {t(
+                    'Puedes unirte desde el computador, tablet o celular sin necesidad de descargar aplicaciones complejas.',
+                    'You can join from any computer, tablet, or smartphone without complex downloads.'
+                  )}
+                </p>
+              </div>
             </div>
           </div>
         </div>

@@ -31,18 +31,18 @@ export const Footer: React.FC<FooterProps> = ({
   };
 
   return (
-    <footer className="bg-slate-950 text-slate-300 border-t border-slate-900 mt-auto">
+    <footer className="bg-[#306692] text-white border-t border-[#245075] mt-auto">
       {/* Upper footer banner with scripture */}
-      <div className="bg-slate-900/80 border-b border-slate-800/80 py-8 px-4 sm:px-6 lg:px-8">
+      <div className="bg-[#f0f6fd] text-slate-800 border-b border-[#306692]/15 py-8 px-4 sm:px-6 lg:px-8">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
           <div className="text-center md:text-left max-w-2xl">
-            <p className="font-serif italic text-lg sm:text-xl text-stone-200">
+            <p className="italic text-lg sm:text-xl text-slate-800">
               {t(
                 '«Porque donde están dos o tres congregados en mi nombre, allí estoy yo en medio de ellos.»',
                 '“For where two or three gather in my name, there am I with them.”'
               )}
             </p>
-            <span className="text-xs text-rose-400 font-medium tracking-wider uppercase mt-1 block">
+            <span className="text-xs text-[#306692] font-semibold tracking-wider uppercase mt-1 block">
               {t('Mateo 18:20', 'Matthew 18:20')}
             </span>
           </div>
@@ -50,7 +50,7 @@ export const Footer: React.FC<FooterProps> = ({
           <div className="flex flex-wrap items-center gap-3">
             <button
               onClick={onOpenPrayerModal}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-stone-200 transition-colors border border-slate-700"
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-white hover:bg-[#e4effa] text-[#306692] transition-colors border border-[#306692]/25 cursor-pointer"
             >
               {t('Pedir Oración', 'Request Prayer')}
             </button>
@@ -60,7 +60,7 @@ export const Footer: React.FC<FooterProps> = ({
                 onNavigate('dona');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#eb1339] hover:bg-[#c90f30] text-white transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               <Heart className="w-3.5 h-3.5 fill-current" />
               <span>{t('Dona', 'Donate')}</span>
@@ -69,7 +69,7 @@ export const Footer: React.FC<FooterProps> = ({
               href={CHURCH_INFO.donateSponsorUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-stone-200 transition-colors border border-slate-700"
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-white hover:bg-[#e4effa] text-[#306692] transition-colors border border-[#306692]/25"
             >
               <span>{t('Apoyo Social', 'Social Outreach')}</span>
             </a>
@@ -77,9 +77,9 @@ export const Footer: React.FC<FooterProps> = ({
         </div>
       </div>
 
-      {/* Main footer grid */}
+      {/* Main footer grid (Secciones column removed per user request) */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-16">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-8 lg:gap-12">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8 lg:gap-12">
           {/* Brand & Essence */}
           <div className="lg:col-span-2 space-y-4">
             <div className="flex items-center justify-start">
@@ -91,7 +91,7 @@ export const Footer: React.FC<FooterProps> = ({
               />
             </div>
 
-            <p className="text-sm text-slate-400 leading-relaxed max-w-md">
+            <p className="text-sm text-[#f0f6fd]/90 leading-relaxed max-w-md">
               {t(
                 'Un lugar para encontrarte con Dios, crecer en tu fe y compartir Su amor. Creemos que cada encuentro genuino con el Padre transforma la vida, la familia y la sociedad.',
                 'A place to encounter God, grow in your faith, and share His love. We believe every genuine encounter with the Father transforms lives, families, and society.'
@@ -100,7 +100,7 @@ export const Footer: React.FC<FooterProps> = ({
 
             {/* Social Icons */}
             <div className="pt-2">
-              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-3">
+              <span className="text-xs font-semibold text-[#f0f6fd] uppercase tracking-wider block mb-3">
                 {t('Síguenos / Conéctate', 'Follow Us / Connect')}
               </span>
               <div className="flex items-center gap-3">
@@ -108,7 +108,7 @@ export const Footer: React.FC<FooterProps> = ({
                   href={CHURCH_INFO.social.youtube}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-9 h-9 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-400 hover:text-red-500 hover:border-red-500/50 transition-colors"
+                  className="w-9 h-9 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center text-white hover:bg-white hover:text-[#306692] transition-colors"
                   aria-label="YouTube"
                 >
                   <Youtube className="w-4 h-4" />
@@ -117,7 +117,7 @@ export const Footer: React.FC<FooterProps> = ({
                   href={CHURCH_INFO.social.tiktok}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-9 h-9 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-400 hover:text-cyan-400 hover:border-cyan-400/50 transition-colors"
+                  className="w-9 h-9 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center text-white hover:bg-white hover:text-[#306692] transition-colors"
                   aria-label="TikTok"
                 >
                   <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
@@ -128,14 +128,14 @@ export const Footer: React.FC<FooterProps> = ({
                   href={`https://wa.me/${CHURCH_INFO.phoneClean}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-9 h-9 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-400 hover:text-emerald-400 hover:border-emerald-400/50 transition-colors"
+                  className="w-9 h-9 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center text-white hover:bg-white hover:text-[#306692] transition-colors"
                   aria-label="WhatsApp"
                 >
                   <Phone className="w-4 h-4" />
                 </a>
                 <a
                   href={`mailto:${CHURCH_INFO.email}`}
-                  className="w-9 h-9 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-400 hover:text-blue-400 hover:border-blue-400/50 transition-colors"
+                  className="w-9 h-9 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center text-white hover:bg-white hover:text-[#306692] transition-colors"
                   aria-label="Email"
                 >
                   <Mail className="w-4 h-4" />
@@ -144,123 +144,36 @@ export const Footer: React.FC<FooterProps> = ({
             </div>
           </div>
 
-          {/* 9 Sections Navigation */}
-          <div className="space-y-3">
-            <span className="text-xs font-semibold text-white uppercase tracking-wider block">
-              {t('Secciones', 'Sections')}
-            </span>
-            <ul className="space-y-2 text-sm">
-              <li>
-                <button
-                  onClick={() => onNavigate('nosotros')}
-                  className="hover:text-white transition-colors text-slate-400"
-                >
-                  {t('Nosotros', 'About Us')}
-                </button>
-              </li>
-              <li>
-                <a
-                  href={CHURCH_INFO.donateSponsorUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:text-white transition-colors text-slate-400"
-                >
-                  {t('Apoyo Social', 'Social Outreach')}
-                </a>
-              </li>
-              <li>
-                <button
-                  onClick={() => onNavigate('grupos-de-vida')}
-                  className="hover:text-white transition-colors text-slate-400"
-                >
-                  {t('Grupos de vida', 'Life Groups')}
-                </button>
-              </li>
-              <li>
-                <button
-                  onClick={() => onNavigate('en-vivo')}
-                  className="hover:text-white transition-colors text-slate-400"
-                >
-                  {t('En Vivo', 'Live')}
-                </button>
-              </li>
-              <li>
-                <button
-                  onClick={() => onNavigate('multimedia')}
-                  className="hover:text-white transition-colors text-slate-400"
-                >
-                  {t('Multimedia', 'Media')}
-                </button>
-              </li>
-              <li>
-                <button
-                  onClick={() => onNavigate('ruta-de-crecimiento')}
-                  className="hover:text-white transition-colors text-slate-400"
-                >
-                  {t('Ruta de Crecimiento', 'Growth Track')}
-                </button>
-              </li>
-              <li>
-                <button
-                  onClick={() => onNavigate('info')}
-                  className="hover:text-white transition-colors text-slate-400"
-                >
-                  Info
-                </button>
-              </li>
-              <li>
-                <button
-                  onClick={() => onNavigate('sos')}
-                  className="hover:text-white transition-colors text-slate-400"
-                >
-                  S.O.S
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onNavigate('dona');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="hover:text-rose-400 transition-colors text-rose-500 font-semibold cursor-pointer"
-                >
-                  {t('Dona', 'Donate')}
-                </button>
-              </li>
-            </ul>
-          </div>
-
           {/* Horarios & Encuentros */}
           <div className="space-y-3">
             <span className="text-xs font-semibold text-white uppercase tracking-wider block">
               {t('Encuentros Semanales', 'Weekly Gatherings')}
             </span>
-            <div className="space-y-3 text-xs text-slate-400">
-              <div className="border-l border-rose-500/50 pl-3 py-0.5">
+            <div className="space-y-3 text-xs text-[#f0f6fd]/90">
+              <div className="py-0.5">
                 <span className="font-semibold text-white block">
                   {t('Reunión General', 'General Service')}
                 </span>
                 <span>{t('Domingos 10:30 a. m.', 'Sundays 10:30 a. m.')}</span>
-                <span className="text-slate-500 block text-[11px]">
+                <span className="text-[#f0f6fd]/70 block text-[11px]">
                   {t('Presencial y En VIVO', 'In-Person & Live')}
                 </span>
               </div>
-              <div className="border-l border-amber-500/50 pl-3 py-0.5">
+              <div className="pt-2 border-t border-white/15">
                 <span className="font-semibold text-white block">
                   {t('Ayuno Congregacional', 'Congregational Fasting')}
                 </span>
                 <span>{t('Sábados 10:00 a. m. – 12:00 p. m.', 'Saturdays 10:00 a. m. – 12:00 p. m.')}</span>
-                <span className="text-slate-500 block text-[11px]">
+                <span className="text-[#f0f6fd]/70 block text-[11px]">
                   {t('Presencial y Virtual', 'In-Person & Virtual')}
                 </span>
               </div>
-              <div className="border-l border-sky-500/50 pl-3 py-0.5">
+              <div className="pt-2 border-t border-white/15">
                 <span className="font-semibold text-white block">
                   {t('Oración de la Mañana', 'Morning Prayer')}
                 </span>
                 <span>{t('Martes a Viernes 7:00 a. m.', 'Tue to Fri 7:00 a. m.')}</span>
-                <span className="text-slate-500 block text-[11px]">
+                <span className="text-[#f0f6fd]/70 block text-[11px]">
                   {t('Vía Google Meet', 'Via Google Meet')}
                 </span>
               </div>
@@ -272,14 +185,14 @@ export const Footer: React.FC<FooterProps> = ({
             <span className="text-xs font-semibold text-white uppercase tracking-wider block">
               {t('Contáctanos & Visítanos', 'Contact & Visit Us')}
             </span>
-            <div className="space-y-2.5 text-xs text-slate-400">
+            <div className="space-y-2.5 text-xs text-[#f0f6fd]/90">
               <a
                 href={`https://wa.me/${CHURCH_INFO.phoneClean}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-2 hover:text-white transition-colors"
               >
-                <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
+                <Phone className="w-4 h-4 text-[#f0f6fd] shrink-0" />
                 <span>+57 3054351398</span>
               </a>
 
@@ -287,18 +200,18 @@ export const Footer: React.FC<FooterProps> = ({
                 href={`mailto:${CHURCH_INFO.email}`}
                 className="flex items-center gap-2 hover:text-white transition-colors"
               >
-                <Mail className="w-4 h-4 text-blue-400 shrink-0" />
+                <Mail className="w-4 h-4 text-[#f0f6fd] shrink-0" />
                 <span className="truncate">{CHURCH_INFO.email}</span>
               </a>
 
               <div className="flex items-start gap-2 pt-1">
-                <MapPin className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <MapPin className="w-4 h-4 text-[#f0f6fd] shrink-0 mt-0.5" />
                 <div>
                   <span className="text-white block font-medium">
                     {t('Sede Principal:', 'Main Location:')}
                   </span>
                   <span>Av. Calle 24 #72b–30</span>
-                  <span className="block text-slate-500">Bogotá, Colombia</span>
+                  <span className="block text-[#f0f6fd]/75">Bogotá, Colombia</span>
                 </div>
               </div>
 
@@ -307,7 +220,7 @@ export const Footer: React.FC<FooterProps> = ({
                   href={CHURCH_INFO.googleMapsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-xs text-rose-400 hover:text-rose-300 font-medium underline underline-offset-4 inline-flex items-center gap-1"
+                  className="text-xs text-white hover:text-[#f0f6fd] font-medium underline underline-offset-4 inline-flex items-center gap-1"
                 >
                   {t('Ver mapa y cómo llegar →', 'View map & directions →')}
                 </a>
@@ -317,7 +230,7 @@ export const Footer: React.FC<FooterProps> = ({
         </div>
 
         {/* Lower legal bar */}
-        <div className="pt-10 mt-10 border-t border-slate-900 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+        <div className="pt-10 mt-10 border-t border-white/15 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#f0f6fd]/80">
           <p>
             {t(
               '© 2026 En el Lugar Santísimo. Todos los derechos reservados.',
@@ -328,21 +241,21 @@ export const Footer: React.FC<FooterProps> = ({
           <div className="flex items-center gap-4">
             <button
               onClick={() => setLegalModal('privacy')}
-              className="hover:text-slate-300 transition-colors"
+              className="hover:text-white transition-colors cursor-pointer"
             >
               {t('Política de privacidad', 'Privacy Policy')}
             </button>
             <span>|</span>
             <button
               onClick={() => setLegalModal('data')}
-              className="hover:text-slate-300 transition-colors"
+              className="hover:text-white transition-colors cursor-pointer"
             >
               {t('Tratamiento de datos personales', 'Personal Data Processing')}
             </button>
             <span>|</span>
             <button
               onClick={scrollToTop}
-              className="p-1.5 rounded-md hover:bg-slate-900 hover:text-white transition-colors flex items-center gap-1 text-[11px]"
+              className="p-1.5 rounded-md hover:bg-white/10 hover:text-white transition-colors flex items-center gap-1 text-[11px] cursor-pointer"
               aria-label={t('Volver arriba', 'Back to top')}
             >
               <ArrowUp className="w-3.5 h-3.5" />
@@ -356,12 +269,12 @@ export const Footer: React.FC<FooterProps> = ({
       {legalModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
           <div className="bg-white rounded-2xl max-w-lg w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden text-slate-800">
-            <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-stone-50">
+            <div className="p-5 border-b border-[#306692]/15 flex items-center justify-between bg-[#f0f6fd]">
               <div className="flex items-center gap-2">
                 {legalModal === 'privacy' ? (
-                  <Shield className="w-5 h-5 text-rose-600" />
+                  <Shield className="w-5 h-5 text-[#306692]" />
                 ) : (
-                  <FileText className="w-5 h-5 text-rose-600" />
+                  <FileText className="w-5 h-5 text-[#306692]" />
                 )}
                 <h4 className="font-bold text-slate-900 font-display">
                   {legalModal === 'privacy'
@@ -414,10 +327,10 @@ export const Footer: React.FC<FooterProps> = ({
               )}
             </div>
 
-            <div className="p-4 border-t border-slate-200 bg-stone-50 flex justify-end">
+            <div className="p-4 border-t border-[#306692]/15 bg-[#f0f6fd] flex justify-end">
               <button
                 onClick={() => setLegalModal(null)}
-                className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-semibold hover:bg-slate-800"
+                className="px-4 py-2 bg-[#306692] text-white rounded-lg text-xs font-semibold hover:bg-[#245075] cursor-pointer"
               >
                 {t('Entendido y Cerrar', 'Got it & Close')}
               </button>

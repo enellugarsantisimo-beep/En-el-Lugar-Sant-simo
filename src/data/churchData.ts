@@ -23,9 +23,8 @@ export const CHURCH_INFO = {
   phoneClean: '573054351398',
   email: 'enellugarsantisimo@gmail.com',
   googleMeetMorningPrayer: 'https://meet.google.com/skt-pttc-gmz',
-  donateSponsorUrl: 'https://enellugarsantisimo.com/app/donate-sponsor/donate-sponsor.html#',
-  salvavidasBookUrl:
-    'https://www.amazon.com/SALVAVIDAS-Fruto-Del-Esp%C3%ADritu-Spanish-ebook/dp/B0FM4LR35X/ref=sr_1_1?crid=20YT9034MT4GO&dib=eyJ2IjoiMSJ9.PZ4k8bWaOAJvsalC434lhbg33Zyx7L9Yc0cJwoMo6GrXGr8M_6XRn0iA0YK0a16_J-STlLEloD8dlC5PqtgWSuUFZu8wOeP-rPee49xhts2CFPSF0Wfuo_3WjQ-iAf3PL3WnP3TXEjJMHpOw-0SO2A.60wcMdCP98bK7qbdk9DTG1LCaBZPal1cpmZf-eNZXGE&dib_tag=se&keywords=salvavidas+el+fruto+del+espiritu&qid=1775768821&sprefix=salvavidas+el+fruto+del+espiritu%2Caps%2C198&sr=8-1',
+  donateSponsorUrl: 'https://lsp2027.enellugarsantisimo.com/',
+  salvavidasBookUrl: 'https://enellugarsantisimo.com/salvavidas/',
   logoWatermark: '/assets/aistudio/LOGOS_MARCAS_EELS__1__b8140c5b.png',
   liveYoutubeUrl: 'https://youtu.be/IszLWjY_-Qg?si=LGtmRr5EcCkEGSy4',
   liveYoutubeEmbedUrl: 'https://www.youtube.com/embed/IszLWjY_-Qg?rel=0',
@@ -921,8 +920,233 @@ export const HOME_SECTION_DATA = {
   titleHighlightEn: 'God',
   titleEndEn: ' and transform your life',
   introEs:
-    "En nuestra iglesia, creemos firmemente en el poder de la formación y el crecimiento espiritual. El botón 'Ruta de Crecimiento' es tu puerta de entrada a un viaje transformador. Aquí, te presentamos los diversos niveles de formación disponibles en nuestra casa, diseñados para equiparte con las herramientas esenciales que necesitas para ser un líder en el servicio a Dios y a los demás. Si anhelas crecer en tu fe, descubrir tu propósito y contribuir al ministerio de la iglesia, ¡has llegado al lugar adecuado!",
+    "En nuestra iglesia, creemos firmemente en el poder de la formación y el crecimiento espiritual. El botón 'Conéctate con nosotros' es tu puerta de entrada a un viaje transformador. Aquí te conectamos con nuestra casa y te presentamos los diversos caminos de formación disponibles para equiparte con las herramientas esenciales que necesitas para ser un líder en el servicio a Dios y a los demás. Si anhelas crecer en tu fe, descubrir tu propósito y contribuir al ministerio de la iglesia, ¡has llegado al lugar adecuado!",
   introEn:
-    "In our church, we firmly believe in the power of spiritual formation and growth. The 'Growth Track' button is your gateway to a transformative journey. Here, we present the different levels of training available in our house, designed to equip you with the essential tools you need to become a leader in serving God and others. If you long to grow in your faith, discover your purpose, and contribute to the ministry of the church, you have come to the right place!",
+    "In our church, we firmly believe in the power of spiritual formation and growth. The 'Connect with us' button is your gateway to a transformative journey. Here we connect you with our house and share the different paths of training available to equip you with the essential tools you need to become a leader in serving God and others. If you long to grow in your faith, discover your purpose, and contribute to the ministry of the church, you have come to the right place!",
+};
+
+export const PROPHETIC_WORD_5787 = {
+  eyebrowEs: 'Palabra Profética',
+  eyebrowEn: 'Prophetic Word',
+  titleEs: 'PALABRA PROFÉTICA 5786 → 5787',
+  titleEn: 'PROPHETIC WORD 5786 → 5787',
+  subtitleEs: '“NO ES CASUALIDAD, ES PROPÓSITO”',
+  subtitleEn: '“IT IS NOT COINCIDENCE, IT IS PURPOSE”',
+  openingEs: [
+    'Iglesia En El Lugar Santísimo, levanto mi voz en este aniversario y declaro:',
+    'Estamos entrando en un nuevo tiempo, 5786 queda atrás y entramos en 5787.',
+    'Y quiero decirle a esta casa: ¡No es casualidad, es propósito!',
+    'El Dios que nos ha sostenido hasta este día nos está llevando hacia lo que Él preparó para nosotros.',
+    'Veo un futuro glorioso. Veo el favor de Dios sobre esta casa.',
+    'Veo una iglesia protegida bajo las alas del Omnipotente, caminando en Su presencia y descansando en Su fidelidad.',
+    'Veo el río de Dios corriendo en medio de nosotros. Y a sus orillas, una iglesia que florece y da fruto a su tiempo. Porque donde está el río, hay vida.',
+  ],
+  openingEn: [
+    'Church En El Lugar Santísimo, I lift my voice on this anniversary and declare:',
+    'We are entering a new season—5786 is behind us and we step into 5787.',
+    'And I want to speak to this house: It is not coincidence, it is purpose!',
+    'The God who has sustained us until today is leading us into what He prepared for us.',
+    'I see a glorious future. I see God’s favor resting upon this house.',
+    'I see a church sheltered under the wings of the Almighty, walking in His presence and resting in His faithfulness.',
+    'I see the river of God flowing in our midst—and along its banks, a church that flourishes and bears fruit in its season. For where the river flows, there is life.',
+  ],
+  fruitSections: [
+    {
+      titleEs: 'AMOR',
+      titleEn: 'LOVE',
+      linesEs: [
+        'Veo el amor de Dios llenando nuestros corazones.',
+        'Un amor que perdona, que restaura, que abraza.',
+        'Y veo una generación sedienta de amor encontrando en nosotros una iglesia que no solamente habla del amor:',
+        '¡Lo demuestra con hechos y en verdad!',
+        'Somos una iglesia que abraza, que sirve y que lleva el corazón de Jesús a las naciones.',
+      ],
+      linesEn: [
+        'I see the love of God filling our hearts.',
+        'A love that forgives, restores, and embraces.',
+        'And I see a generation thirsty for love finding in us a church that does not merely speak of love:',
+        'It demonstrates it in deeds and in truth!',
+        'We are a church that embraces, serves, and carries the heart of Jesus to the nations.',
+      ],
+    },
+    {
+      titleEs: 'GOZO',
+      titleEn: 'JOY',
+      linesEs: [
+        'Veo una iglesia llena de gozo. Porque el gozo del Señor será nuestra fortaleza.',
+        'Y diremos: “Si Dios comenzó esta obra, Él mismo la llevará adelante.”',
+        '¡Hay gozo en esta casa! ¡Hay celebración! ¡Hay esperanza!',
+      ],
+      linesEn: [
+        'I see a church filled with joy, for the joy of the Lord will be our strength.',
+        'And we will say: “If God began this work, He Himself will carry it forward.”',
+        'There is joy in this house! There is celebration! There is hope!',
+      ],
+    },
+    {
+      titleEs: 'PAZ',
+      titleEn: 'PEACE',
+      linesEs: [
+        'Declaro Shalom sobre nuestras familias, sobre nuestras casas, sobre nuestros caminos, sobre nuestra nación, sobre nuestras fronteras.',
+        'Levantamos nuestra bandera de libertad ante todos los pueblos.',
+        'Donde vayamos llevaremos nuestra bandera en alto.',
+        'Somos portadores de la paz de Cristo. Y nuestros días estarán llenos de Su presencia.',
+      ],
+      linesEn: [
+        'I declare Shalom over our families, over our homes, over our paths, over our nation, over our borders.',
+        'We raise our banner of freedom before all peoples.',
+        'Wherever we go, we will carry our banner high.',
+        'We are carriers of the peace of Christ, and our days will be filled with His presence.',
+      ],
+    },
+    {
+      titleEs: 'PACIENCIA',
+      titleEn: 'PATIENCE',
+      linesEs: [
+        'Veo una iglesia creciendo, madurando y avanzando.',
+        'Dios nos dará sabiduría para caminar cada etapa.',
+        'Y seguiremos avanzando hacia la meta. No nos detendremos.',
+        'Seguiremos creciendo bajo el pacto de Su sangre, sostenidos por Su gracia y guiados por Su Espíritu.',
+      ],
+      linesEn: [
+        'I see a church growing, maturing, and moving forward.',
+        'God will give us wisdom to walk through every season.',
+        'And we will keep pressing toward the goal. We will not stop.',
+        'We will keep growing under the covenant of His blood, upheld by His grace and led by His Spirit.',
+      ],
+    },
+    {
+      titleEs: 'BENIGNIDAD',
+      titleEn: 'KINDNESS',
+      linesEs: [
+        'Veo nuestras rodillas tocando el suelo por las naciones.',
+        'Nuestra iglesia será una casa de intercesión.',
+        'Oraciones que cruzarán fronteras. Oraciones por familias, por ciudades, por naciones.',
+        'Porque sabemos que la oración del justo puede mucho.',
+      ],
+      linesEn: [
+        'I see our knees touching the ground for the nations.',
+        'Our church will be a house of intercession.',
+        'Prayers that will cross borders—prayers for families, cities, and nations.',
+        'For we know that the prayer of the righteous is powerful and effective.',
+      ],
+    },
+    {
+      titleEs: 'BONDAD',
+      titleEn: 'GOODNESS',
+      linesEs: [
+        'Seguiremos haciendo el bien como Jesús: Sirviendo, Ayudando, Extendiendo nuestras manos. Sin esperar reconocimiento.',
+        'Porque queremos que cuando el mundo mire a esta iglesia pueda decir:',
+        '“Ahí hay personas que se parecen a Jesús.”',
+      ],
+      linesEn: [
+        'We will keep doing good like Jesus: serving, helping, extending our hands without expecting recognition.',
+        'Because we want the world, when it looks at this church, to say:',
+        '“There are people who look like Jesus.”',
+      ],
+    },
+    {
+      titleEs: 'FE',
+      titleEn: 'FAITH',
+      linesEs: [
+        'Y declaro: ¡Nuestra fe alcanzará naciones!',
+        'Nuestra fe llegará más lejos que nuestros pies. Nuestra voz llegará más lejos que nuestras paredes.',
+        'Y nuestras generaciones proclaman la gloria de Dios.',
+        'Creeremos lo que Dios dijo. Porque nuestro Dios es grande, poderoso y fiel.',
+      ],
+      linesEn: [
+        'And I declare: Our faith will reach nations!',
+        'Our faith will go farther than our feet. Our voice will reach beyond our walls.',
+        'And our generations proclaim the glory of God.',
+        'We will believe what God has spoken, for our God is great, mighty, and faithful.',
+      ],
+    },
+    {
+      titleEs: 'MANSEDUMBRE',
+      titleEn: 'GENTLENESS',
+      linesEs: [
+        'Veo una iglesia vestida de Jesús. Una iglesia llena de humildad.',
+        'Una iglesia que no pierde el motivo correcto de su corazón.',
+        'Y cuando la gente nos mire, no queremos que simplemente vea una iglesia: Queremos que vea a Cristo.',
+      ],
+      linesEn: [
+        'I see a church clothed in Jesus—a church full of humility.',
+        'A church that never loses the right motive of its heart.',
+        'And when people look at us, we do not want them simply to see a church: we want them to see Christ.',
+      ],
+    },
+    {
+      titleEs: 'DOMINIO PROPIO',
+      titleEn: 'SELF-CONTROL',
+      linesEs: [
+        'Seremos una iglesia sometida al Espíritu Santo.',
+        'Una iglesia donde habrá fuego, en la adoración, en la Palabra, en la oración, en el servicio. Pero siempre bajo el gobierno de Dios.',
+        'Porque el Espíritu Santo tendrá libertad para hacer Su obra en nosotros. Y caminaremos escuchando Su voz, iremos donde el Espíritu nos guíe.',
+        'No caminaremos según nuestra voluntad, sino según Su propósito.',
+        'Mientras caminemos en obediencia, Su gloria se extenderá a las naciones. Porque este es nuestro tiempo.',
+      ],
+      linesEn: [
+        'We will be a church yielded to the Holy Spirit.',
+        'A church where fire burns in worship, in the Word, in prayer, and in service—always under God’s government.',
+        'For the Holy Spirit will have freedom to do His work in us, and we will walk listening to His voice wherever He leads.',
+        'We will not walk according to our own will, but according to His purpose.',
+        'As we walk in obedience, His glory will spread to the nations—for this is our time.',
+      ],
+    },
+  ],
+  andISeeMore: {
+    titleEs: 'Y VEO ALGO MÁS',
+    titleEn: 'AND I SEE SOMETHING MORE',
+    linesEs: [
+      'Veo una iglesia que entiende que Jesús viene pronto.',
+      'Y mientras esperamos Su venida, no estaremos dormidos. Estaremos despiertos. No estaremos callados. Seremos trompetas.',
+      'Trompetas que anuncian Su Palabra, que anuncia salvación, que anuncian esperanza, que anuncian que el Rey viene.',
+      'Jesús dice “¡He aquí, vengo pronto!” Y nuestra respuesta será: “¡Amén! ¡Sí! ¡Ven, Señor Jesús!”',
+      'Por eso, en este nuevo ciclo, no solamente vamos a pedir: “Señor, bendícenos.” Vamos a clamar: “Señor de la mies, envía obreros a Tu mies.”',
+      'Porque veo la mies. Veo familias, jóvenes, niños, generaciones, naciones. Veo una cosecha. Y Dios está levantando obreros.',
+      'Esta casa será una casa que forma, envía y anuncia.',
+    ],
+    linesEn: [
+      'I see a church that understands Jesus is coming soon.',
+      'And while we await His coming, we will not be asleep—we will be awake. We will not be silent—we will be trumpets.',
+      'Trumpets proclaiming His Word, proclaiming salvation, proclaiming hope, proclaiming that the King is coming.',
+      'Jesus says, “Behold, I am coming soon!” And our answer will be: “Amen! Yes! Come, Lord Jesus!”',
+      'Therefore, in this new cycle, we will not only ask: “Lord, bless us.” We will cry out: “Lord of the harvest, send workers into Your harvest field.”',
+      'For I see the harvest—families, youth, children, generations, nations. I see a harvest, and God is raising up workers.',
+      'This house will be a house that forms, sends, and proclaims.',
+    ],
+  },
+  finalDeclaration: {
+    titleEs: 'DECLARACIÓN FINAL',
+    titleEn: 'FINAL DECLARATION',
+    linesEs: [
+      '5786 termina. 5787 comienza. Y lo declaramos con fe: ¡No es casualidad, es propósito!',
+      'Propósito para esta casa, para nuestras familias, para nuestras generaciones, para las naciones.',
+      'El propósito se cumple por medio de cada persona que ha estado en esta casa, al que se le ha sembrado la semilla para sembrar a otros y cosechar generaciones de bendición.',
+      'El río está corriendo. El fruto está apareciendo. La mies está delante de nosotros. El Espíritu Santo nos está guiando. La sangre de Jesús testifica por nosotros.',
+      'Estamos redimidos, pertenecemos a Cristo y caminamos bajo Su victoria. Levantamos nuestra bandera de libertad ante todos los pueblos. Y el Rey viene. Por eso levantamos nuestra voz.',
+      'Levantamos nuestra bandera. Levantamos nuestras manos. Levantamos nuestra generación.',
+      'Y decimos: “¡Aquí estamos, Señor! ¡Haznos trompetas de Tu Palabra! ¡Haznos obreros de Tu mies! ¡Haznos portadores de Tu presencia! ¡Y hasta que Tú vuelvas, llevaremos Tu gloria a las naciones!”',
+    ],
+    linesEn: [
+      '5786 ends. 5787 begins. And we declare it in faith: It is not coincidence, it is purpose!',
+      'Purpose for this house, for our families, for our generations, for the nations.',
+      'Purpose is fulfilled through every person who has been part of this house, in whom the seed has been planted to sow into others and reap generations of blessing.',
+      'The river is flowing. The fruit is appearing. The harvest is before us. The Holy Spirit is guiding us. The blood of Jesus testifies for us.',
+      'We are redeemed, we belong to Christ, and we walk in His victory. We raise our banner of freedom before all peoples. And the King is coming. That is why we lift our voice.',
+      'We raise our banner. We lift our hands. We raise our generation.',
+      'And we declare: “Here we are, Lord! Make us trumpets of Your Word! Make us workers in Your harvest! Make us carriers of Your presence! And until You return, we will carry Your glory to the nations!”',
+    ],
+    closingBannerEs:
+      'En El Lugar Santísimo, 5787: ¡UN NUEVO CICLO, UN MISMO DIOS, UNA MISMA MISIÓN Y UNA GLORIA QUE SERÁ CONOCIDA ENTRE LAS NACIONES!',
+    closingBannerEn:
+      'At En El Lugar Santísimo, 5787: A NEW CYCLE, ONE GOD, ONE MISSION, AND A GLORY THAT WILL BE KNOWN AMONG THE NATIONS!',
+    closingShoutEs:
+      '¡Jesús viene! ¡Jesús reina! ¡Jesús es nuestra esperanza! ¡Y nosotros anunciaremos Su nombre hasta que Él vuelva!',
+    closingShoutEn:
+      'Jesus is coming! Jesus reigns! Jesus is our hope! And we will proclaim His name until He returns!',
+    closingStampEs: '¡5787: NO ES CASUALIDAD, ES PROPÓSITO!',
+    closingStampEn: '5787: IT IS NOT COINCIDENCE, IT IS PURPOSE!',
+  },
 };
 

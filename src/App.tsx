@@ -134,7 +134,7 @@ function AppContent() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-stone-50 text-slate-800 antialiased selection:bg-rose-500 selection:text-white">
+    <div className="min-h-screen flex flex-col bg-white text-slate-800 antialiased selection:bg-[#306692] selection:text-white">
       {/* Top Navigation Bar */}
       <Navbar
         currentPage={currentPage}

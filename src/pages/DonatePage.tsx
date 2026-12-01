@@ -36,17 +36,17 @@ export const DonatePage: React.FC<DonatePageProps> = ({
   return (
     <div className="space-y-14 lg:space-y-20 pb-20">
       {/* 1. HERO & FULL DONATION PANEL (BACKGROUND IMAGE + EDITABLE TEXT OVERLAID) */}
-      <section className="bg-gradient-to-b from-stone-100 to-white pt-8 pb-14 border-b border-slate-200">
+      <section className="bg-[#f0f6fd] bg-gradient-to-b from-[#f0f6fd] to-white pt-8 pb-14 border-b border-[#306692]/15">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
           <nav className="flex items-center gap-2 text-xs text-slate-500">
             <button
               onClick={() => onNavigate('nosotros')}
-              className="hover:text-slate-900 transition-colors"
+              className="hover:text-[#eb1339] transition-colors cursor-pointer"
             >
               {t('Nosotros', 'About Us')}
             </button>
             <span>/</span>
-            <span className="text-rose-600 font-semibold">{t('Dona', 'Donate')}</span>
+            <span className="text-[#eb1339] font-semibold">{t('Dona', 'Donate')}</span>
           </nav>
 
           {/* Main Editable Banner Card with Background Image & All Donation Info Overlaid */}
@@ -69,7 +69,13 @@ export const DonatePage: React.FC<DonatePageProps> = ({
               {/* Top Heading */}
               <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-white/15 pb-8">
                 <div className="space-y-3 max-w-2xl">
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-300 text-xs font-semibold">
+                  <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black font-display tracking-tight text-white">
+                    {lang === 'es'
+                      ? DONATE_SECTION_DATA.headlineEs
+                      : DONATE_SECTION_DATA.headlineEn}
+                  </h1>
+
+                  <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#eb1339] text-white text-xs font-semibold shadow-sm">
                     <Heart className="w-3.5 h-3.5 fill-current" />
                     <span>
                       {lang === 'es'
@@ -77,12 +83,6 @@ export const DonatePage: React.FC<DonatePageProps> = ({
                         : DONATE_SECTION_DATA.eyebrowEn}
                     </span>
                   </div>
-
-                  <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black font-display tracking-tight text-white">
-                    {lang === 'es'
-                      ? DONATE_SECTION_DATA.headlineEs
-                      : DONATE_SECTION_DATA.headlineEn}
-                  </h1>
 
                   <p className="text-sm sm:text-base text-stone-300 leading-relaxed">
                     {lang === 'es'
@@ -227,17 +227,17 @@ export const DonatePage: React.FC<DonatePageProps> = ({
 
       {/* 2. APOYO SOCIAL */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="p-8 rounded-3xl bg-white border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div className="p-8 rounded-3xl bg-[#f0f6fd] border border-[#306692]/20 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
-            <div className="inline-flex items-center gap-2 text-xs font-bold text-rose-600 uppercase tracking-widest">
-              <HeartHandshake className="w-4 h-4" />
-              <span>{t('Apoyo Social · Lives Saved Project', 'Social Outreach · Lives Saved Project')}</span>
-            </div>
             <h3 className="text-xl sm:text-2xl font-bold font-display text-slate-900">
               {lang === 'es'
                 ? DONATE_SECTION_DATA.socialBannerTitleEs
                 : DONATE_SECTION_DATA.socialBannerTitleEn}
             </h3>
+            <div className="inline-flex items-center gap-2 text-xs font-bold text-[#eb1339] uppercase tracking-widest">
+              <HeartHandshake className="w-4 h-4" />
+              <span>{t('Apoyo Social · Lives Saved Project', 'Social Outreach · Lives Saved Project')}</span>
+            </div>
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
               {t(
                 'También puedes apadrinar y apoyar directamente nuestros proyectos sociales e infantiles en Bocachica a través de nuestra plataforma oficial.',
@@ -251,7 +251,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
               href={CHURCH_INFO.donateSponsorUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-6 py-3 bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold rounded-xl transition-colors shadow-sm"
+              className="inline-flex items-center gap-2 px-6 py-3 bg-[#eb1339] hover:bg-[#c90f30] text-white text-xs sm:text-sm font-semibold rounded-xl transition-colors shadow-sm"
             >
               <span>
                 {lang === 'es'

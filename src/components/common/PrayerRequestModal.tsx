@@ -54,21 +54,21 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm overflow-y-auto">
       <div className="bg-white rounded-2xl max-w-lg w-full my-8 shadow-2xl overflow-hidden border border-slate-200">
         {/* Header */}
-        <div className="bg-slate-900 text-white p-6 relative">
+        <div className="bg-[#306692] text-white p-6 relative">
           <button
             onClick={onClose}
-            className="absolute top-4 right-4 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+            className="absolute top-4 right-4 p-1 rounded-lg text-white/75 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
-          <div className="flex items-center gap-2 text-rose-400 text-xs font-semibold uppercase tracking-wider mb-1">
-            <Heart className="w-4 h-4 fill-current" />
-            <span>{t('Estamos contigo en oración', 'We are praying with you')}</span>
-          </div>
-          <h3 className="text-xl font-bold font-display text-white">
+          <h3 className="text-xl font-bold font-display text-white pr-8">
             {t('Presenta tu petición delante de Dios', 'Bring Your Request Before God')}
           </h3>
-          <p className="text-xs text-stone-300 mt-1">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#eb1339] text-white text-[11px] font-semibold uppercase tracking-wider mt-1.5 mb-1">
+            <Heart className="w-3.5 h-3.5 fill-current" />
+            <span>{t('Estamos contigo en oración', 'We are praying with you')}</span>
+          </div>
+          <p className="text-xs text-[#f0f6fd]/90 mt-1">
             {t(
               'Nuestro equipo de intercesores y pastores ora por cada motivo en el ayuno congregacional y las oraciones de la mañana.',
               'Our intercessors and pastoral team pray over every request during congregational fasting and morning prayers.'
@@ -78,20 +78,20 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
 
         {submitted ? (
           <div className="p-8 text-center space-y-4">
-            <div className="w-14 h-14 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto border border-rose-200">
+            <div className="w-14 h-14 rounded-full bg-[#eb1339] text-white flex items-center justify-center mx-auto shadow-md">
               <Check className="w-7 h-7" />
             </div>
             <h4 className="text-xl font-bold text-slate-900 font-display">
               {t('Tu petición ha sido recibida', 'Your prayer request has been received')}
             </h4>
-            <div className="bg-stone-50 border border-stone-200 rounded-xl p-4 text-xs text-slate-600 space-y-2">
-              <p className="font-serif italic text-sm text-slate-800">
+            <div className="bg-[#f0f6fd] border border-[#306692]/20 rounded-xl p-4 text-xs text-slate-700 space-y-2">
+              <p className="italic text-sm text-[#306692] font-medium">
                 {t(
                   '«Clama a mí, y yo te responderé, y te enseñaré cosas grandes y ocultas que tú no conoces.» — Jeremías 33:3',
                   '“Call to Me, and I will answer you, and show you great and mighty things, which you do not know.” — Jeremiah 33:3'
                 )}
               </p>
-              <p className="text-slate-500">
+              <p className="text-slate-600">
                 {t(
                   'Estaremos orando por ti. Si solicitaste acompañamiento, nos comunicaremos con total prudencia y respeto.',
                   'We will be praying for you. If you requested pastoral follow-up, we will reach out with care and respect.'
@@ -113,7 +113,7 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
                   setSubmitted(false);
                   onClose();
                 }}
-                className="w-full sm:w-auto px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold transition-colors"
+                className="w-full sm:w-auto px-4 py-2 bg-[#306692] hover:bg-[#245075] text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer"
               >
                 {t('Cerrar ventana', 'Close')}
               </button>
@@ -139,10 +139,10 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
                     type="button"
                     key={cat}
                     onClick={() => setCategory(cat as any)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                       category === cat
-                        ? 'bg-rose-600 text-white shadow-sm'
-                        : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
+                        ? 'bg-[#eb1339] text-white shadow-sm'
+                        : 'bg-[#f0f6fd] text-[#306692] hover:bg-[#e1eefb]'
                     }`}
                   >
                     {categoryLabels[cat]}
@@ -162,7 +162,7 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
                 value={requestText}
                 onChange={(e) => setRequestText(e.target.value)}
                 placeholder={t('Cuéntanos con libertad tu situación o motivo de gratitud...', 'Share freely your situation or thanksgiving note...')}
-                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500 bg-white"
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#eb1339] bg-white"
               />
             </div>
 
@@ -177,7 +177,7 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
                   placeholder={t('Ej. Andrés o Anónimo', 'E.g. Andrew or Anonymous')}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#eb1339]"
                 />
               </div>
 
@@ -190,7 +190,7 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
                   placeholder="+57 300 000 0000"
                   value={contact}
                   onChange={(e) => setContact(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#eb1339]"
                 />
               </div>
             </div>
@@ -202,7 +202,7 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
                   type="checkbox"
                   checked={isConfidential}
                   onChange={(e) => setIsConfidential(e.target.checked)}
-                  className="rounded text-rose-600 focus:ring-rose-500"
+                  className="rounded text-[#eb1339] focus:ring-[#eb1339]"
                 />
                 <span className="flex items-center gap-1">
                   <Lock className="w-3.5 h-3.5 text-slate-400" />
@@ -215,7 +215,7 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
                   type="checkbox"
                   checked={wantFollowUp}
                   onChange={(e) => setWantFollowUp(e.target.checked)}
-                  className="rounded text-rose-600 focus:ring-rose-500"
+                  className="rounded text-[#eb1339] focus:ring-[#eb1339]"
                 />
                 <span className="flex items-center gap-1">
                   <Shield className="w-3.5 h-3.5 text-slate-400" />
