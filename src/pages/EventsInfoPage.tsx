@@ -4,6 +4,7 @@ import { CHURCH_INFO, INFO_SECTION_DATA } from '../data/churchData';
 import { useLanguage } from '../context/LanguageContext';
 import { motion, useScroll, useTransform, useSpring } from 'motion/react';
 import { SocialOrb3D, SocialPlatformId } from '../components/common/SocialOrb3D';
+import { ChurchActivityCalendar } from '../components/common/ChurchActivityCalendar';
 import {
   MapPin,
   ExternalLink,
@@ -222,6 +223,9 @@ export const EventsInfoPage: React.FC<EventsInfoPageProps> = ({
             <span>/</span>
             <span className="text-[#eb1339] font-semibold">Info</span>
           </nav>
+
+          {/* Calendario de Actividades alimentado desde Google Calendar arriba del slider Salvavidas */}
+          <ChurchActivityCalendar />
 
           {/* 3-Slide Showcase Slider (Independent Background Images + 100% Editable Text Overlaid on Top) */}
           <div

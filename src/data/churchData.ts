@@ -23,6 +23,8 @@ export const CHURCH_INFO = {
   phoneClean: '573054351398',
   email: 'enellugarsantisimo@gmail.com',
   googleMeetMorningPrayer: 'https://meet.google.com/skt-pttc-gmz',
+  googleCalendarUrl:
+    'https://calendar.google.com/calendar/u/0?cid=MWU4NzEwZDZiOWQ3YmUyYmM4M2QyMGQxZGJhZDA1OGMwZWViMmNhYzI0MzEwMjljZWU4MDdhYjdiM2NiOTMxOEBncm91cC5jYWxlbmRhci5nb29nbGUuY29t',
   donateSponsorUrl: 'https://lsp2027.enellugarsantisimo.com/',
   salvavidasBookUrl: 'https://enellugarsantisimo.com/salvavidas/',
   logoWatermark: '/assets/aistudio/LOGOS_MARCAS_EELS__1__b8140c5b.png',
