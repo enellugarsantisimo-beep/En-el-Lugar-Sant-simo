@@ -105,7 +105,7 @@ const ActivitySquareCard: React.FC<ActivitySquareCardProps> = ({
           style={{ scale: smoothScale }}
           whileHover={{ scale: 1.08 }}
           transition={{ duration: 0.2 }}
-          className="w-full max-w-md px-2.5 py-4 sm:px-6 sm:py-7 rounded-xl sm:rounded-2xl bg-amber-400 bg-gradient-to-br from-amber-400 via-yellow-400 to-amber-500 text-slate-950 shadow-lg border border-amber-300/80 flex items-center justify-center gap-1.5 sm:gap-3 text-center"
+          className="w-full max-w-md px-2.5 py-4 sm:px-6 sm:py-7 rounded-xl sm:rounded-2xl bg-[#f6be14] text-slate-950 shadow-lg border border-[#e0ab0b] flex items-center justify-center gap-1.5 sm:gap-3 text-center"
         >
           <Clock className="w-4 h-4 sm:w-5 sm:h-5 shrink-0 text-slate-900" />
           <span className="text-xs sm:text-xl font-extrabold font-display tracking-tight leading-tight">
@@ -311,7 +311,7 @@ export const EventsInfoPage: React.FC<EventsInfoPageProps> = ({
                     <h2 className="text-2xl sm:text-4xl font-bold font-display text-white drop-shadow">
                       {pastorBio.name}
                     </h2>
-                    <div className="inline-flex items-center gap-2 text-xs font-bold text-amber-300 uppercase tracking-widest">
+                    <div className="inline-flex items-center gap-2 text-xs font-bold text-[#f6be14] uppercase tracking-widest">
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>{lang === 'es' ? pastorBio.eyebrowEs : pastorBio.eyebrowEn}</span>
                     </div>
@@ -366,7 +366,7 @@ export const EventsInfoPage: React.FC<EventsInfoPageProps> = ({
                       <p className="text-base sm:text-xl font-black font-display text-white drop-shadow">
                         {lang === 'es' ? seriesReflection.quoteEs : seriesReflection.quoteEn}
                       </p>
-                      <span className="text-sm sm:text-base font-bold text-amber-300 block">
+                      <span className="text-sm sm:text-base font-bold text-[#f6be14] block">
                         {lang === 'es' ? seriesReflection.referenceEs : seriesReflection.referenceEn}
                       </span>
                     </div>
@@ -445,7 +445,7 @@ export const EventsInfoPage: React.FC<EventsInfoPageProps> = ({
         </div>
 
         {/* Scroll-Rotating Social Spheres Card (Text on left, vertical staggered spheres on right across ALL devices) */}
-        <div className="rounded-3xl bg-amber-300/90 border border-amber-400 p-5 sm:p-12 lg:p-14 shadow-md">
+        <div className="rounded-3xl bg-[#f6be14] border border-[#e0ab0b] p-5 sm:p-12 lg:p-14 shadow-md">
           <div className="grid grid-cols-12 gap-3 sm:gap-8 items-center">
             <div className="col-span-6 text-left space-y-2 sm:space-y-3 pr-1 sm:pr-6">
               <h3 className="text-lg sm:text-3xl lg:text-4xl font-bold font-display text-slate-950 leading-snug">
@@ -454,7 +454,7 @@ export const EventsInfoPage: React.FC<EventsInfoPageProps> = ({
                   'Click the spheres and follow us on all our social networks!'
                 )}
               </h3>
-              <span className="text-[10px] sm:text-xs font-bold uppercase tracking-widest text-amber-900 block">
+              <span className="text-[10px] sm:text-xs font-bold uppercase tracking-widest text-slate-900 block">
                 {t('Redes Sociales Oficiales', 'Official Social Media')}
               </span>
             </div>

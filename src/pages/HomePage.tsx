@@ -24,6 +24,7 @@ interface InteractiveParallaxCardProps {
   imageAlt: string;
   overlayClassName?: string;
   containerClassName?: string;
+  stickyBackground?: boolean;
   children: React.ReactNode;
 }
 
@@ -32,11 +33,12 @@ const InteractiveParallaxCard: React.FC<InteractiveParallaxCardProps> = ({
   imageAlt,
   overlayClassName = 'bg-gradient-to-r from-[#1c3e5b]/90 via-[#306692]/75 to-[#306692]/55',
   containerClassName = '',
+  stickyBackground = false,
   children,
 }) => {
   const rawX = useMotionValue(0);
   const rawY = useMotionValue(0);
-  const rawScale = useMotionValue(1.03);
+  const rawScale = useMotionValue(1.02);
 
   const springConfig = { stiffness: 130, damping: 20, mass: 0.45 };
   const x = useSpring(rawX, springConfig);
@@ -47,31 +49,48 @@ const InteractiveParallaxCard: React.FC<InteractiveParallaxCardProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const normX = (e.clientX - rect.left) / rect.width - 0.5;
     const normY = (e.clientY - rect.top) / rect.height - 0.5;
-    rawX.set(-normX * 38);
-    rawY.set(-normY * 28);
-    rawScale.set(1.09);
+    rawX.set(-normX * 28);
+    rawY.set(-normY * 22);
+    rawScale.set(1.06);
   };
 
   const handleMouseLeave = () => {
     rawX.set(0);
     rawY.set(0);
-    rawScale.set(1.03);
+    rawScale.set(1.02);
   };
 
   return (
     <div
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
-      className={`relative overflow-hidden ${containerClassName}`}
+      className={`relative ${stickyBackground ? 'overflow-clip' : 'overflow-hidden'} ${containerClassName}`}
     >
-      <motion.img
-        src={imageSrc}
-        alt={imageAlt}
-        referrerPolicy="no-referrer"
-        style={{ x, y, scale }}
-        className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none will-change-transform"
-      />
-      <div className={`absolute inset-0 pointer-events-none ${overlayClassName}`} />
+      {stickyBackground ? (
+        <div className="absolute inset-0 pointer-events-none select-none">
+          <div className="sticky top-0 h-screen w-full overflow-hidden">
+            <motion.img
+              src={imageSrc}
+              alt={imageAlt}
+              referrerPolicy="no-referrer"
+              style={{ x, y, scale }}
+              className="w-full h-full object-cover object-center will-change-transform"
+            />
+            <div className={`absolute inset-0 ${overlayClassName}`} />
+          </div>
+        </div>
+      ) : (
+        <>
+          <motion.img
+            src={imageSrc}
+            alt={imageAlt}
+            referrerPolicy="no-referrer"
+            style={{ x, y, scale }}
+            className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none will-change-transform"
+          />
+          <div className={`absolute inset-0 pointer-events-none ${overlayClassName}`} />
+        </>
+      )}
       <div className="relative z-10">{children}</div>
     </div>
   );
@@ -106,13 +125,13 @@ export const HomePage: React.FC<HomePageProps> = ({
               ? HOME_SECTION_DATA.heroBackgroundAltEs
               : HOME_SECTION_DATA.heroBackgroundAltEn
           }
-          overlayClassName="bg-gradient-to-r from-[#1a3a56]/90 via-[#306692]/75 to-[#306692]/50 after:content-[''] after:absolute after:inset-0 after:bg-gradient-to-t after:from-[#17334c]/85 after:via-transparent after:to-[#306692]/35"
+          overlayClassName="bg-gradient-to-r from-slate-950/60 via-[#1a3a56]/40 to-slate-950/20"
           containerClassName="w-full bg-[#306692]"
         >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 lg:py-28">
             <div className="space-y-6 max-w-4xl">
               <div className="space-y-2.5">
-                <h1 className="text-3xl sm:text-5xl lg:text-6xl font-bold font-display tracking-tight text-white leading-[1.12] text-balance drop-shadow-sm">
+                <h1 className="text-3xl sm:text-5xl lg:text-6xl font-bold font-display tracking-tight text-white leading-[1.12] text-balance drop-shadow-[0_2px_10px_rgba(0,0,0,0.6)]">
                   {lang === 'es'
                     ? HOME_SECTION_DATA.titleStartEs
                     : HOME_SECTION_DATA.titleStartEn}
@@ -136,7 +155,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 </div>
               </div>
 
-              <p className="text-sm sm:text-lg text-[#f0f6fd]/95 leading-relaxed max-w-3xl">
+              <p className="text-sm sm:text-lg text-white leading-relaxed max-w-3xl drop-shadow-[0_1px_6px_rgba(0,0,0,0.65)]">
                 {lang === 'es'
                   ? HOME_SECTION_DATA.introEs
                   : HOME_SECTION_DATA.introEn}
@@ -173,34 +192,34 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
 
               {/* 3 Quick operational cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-white/20">
-                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[#1a3954]/65 backdrop-blur-md border border-white/20">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-white/25">
+                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/40 border border-white/25">
                   <Clock className="w-4 h-4 text-[#f0f6fd] shrink-0 mt-0.5" />
                   <div>
                     <span className="text-xs font-bold text-white block">
                       {t('Domingos 10:30 a. m.', 'Sundays 10:30 a. m.')}
                     </span>
-                    <span className="text-[11px] text-[#f0f6fd]/85">
+                    <span className="text-[11px] text-[#f0f6fd]/90">
                       {t('Reunión General familiar', 'Family General Service')}
                     </span>
                   </div>
                 </div>
 
-                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[#1a3954]/65 backdrop-blur-md border border-white/20">
+                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/40 border border-white/25">
                   <MapPin className="w-4 h-4 text-[#f0f6fd] shrink-0 mt-0.5" />
                   <div>
                     <span className="text-xs font-bold text-white block">Av. Calle 24 #72b–30</span>
-                    <span className="text-[11px] text-[#f0f6fd]/85">Bogotá, Colombia</span>
+                    <span className="text-[11px] text-[#f0f6fd]/90">Bogotá, Colombia</span>
                   </div>
                 </div>
 
-                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[#1a3954]/65 backdrop-blur-md border border-white/20">
+                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/40 border border-white/25">
                   <Radio className="w-4 h-4 text-[#f0f6fd] shrink-0 mt-0.5" />
                   <div>
                     <span className="text-xs font-bold text-white block">
                       {t('Presencial y En Vivo', 'In-Person & Live')}
                     </span>
-                    <span className="text-[11px] text-[#f0f6fd]/85">YouTube y TikTok</span>
+                    <span className="text-[11px] text-[#f0f6fd]/90">YouTube y TikTok</span>
                   </div>
                 </div>
               </div>
@@ -274,33 +293,34 @@ export const HomePage: React.FC<HomePageProps> = ({
               ? HOME_SECTION_DATA.propheticBackgroundAltEs
               : HOME_SECTION_DATA.propheticBackgroundAltEn
           }
-          overlayClassName="bg-gradient-to-b from-[#1a3954]/90 via-[#244e73]/85 to-[#163148]/92"
+          overlayClassName="bg-gradient-to-b from-slate-950/45 via-[#1a3954]/30 to-slate-950/50"
           containerClassName="w-full bg-[#306692] text-white"
+          stickyBackground
         >
           <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 space-y-10">
             {/* Header (Title first, subtitle below) */}
-            <div className="text-center max-w-3xl mx-auto space-y-2.5 border-b border-white/20 pb-8">
-              <h2 className="text-3xl sm:text-5xl font-extrabold font-display text-white tracking-tight text-balance">
+            <div className="text-center max-w-3xl mx-auto space-y-2.5 border-b border-white/25 pb-8">
+              <h2 className="text-3xl sm:text-5xl font-extrabold font-display text-white tracking-tight text-balance drop-shadow-[0_2px_10px_rgba(0,0,0,0.75)]">
                 {lang === 'es'
                   ? PROPHETIC_WORD_5787.titleEs
                   : PROPHETIC_WORD_5787.titleEn}
               </h2>
-              <p className="text-base sm:text-xl font-bold font-display text-[#f0f6fd] tracking-wide">
+              <p className="text-base sm:text-xl font-bold font-display text-white tracking-wide drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)]">
                 {lang === 'es'
                   ? PROPHETIC_WORD_5787.subtitleEs
                   : PROPHETIC_WORD_5787.subtitleEn}
               </p>
-              <span className="text-xs font-bold text-[#f0f6fd]/85 uppercase tracking-widest block pt-1">
+              <span className="text-xs font-bold text-[#f0f6fd] uppercase tracking-widest block pt-1 drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)]">
                 {lang === 'es'
                   ? PROPHETIC_WORD_5787.eyebrowEs
                   : PROPHETIC_WORD_5787.eyebrowEn}
               </span>
             </div>
 
-            {/* Prophetic Cards Stack (All uniform full-width rectangles, stacked one below another) */}
+            {/* Prophetic Cards Stack (All uniform full-width transparent rectangles over sharp background) */}
             <div className="max-w-4xl mx-auto space-y-5">
               {/* Opening Declaration */}
-              <div className="w-full rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 sm:p-8 space-y-3 text-sm sm:text-base text-[#f0f6fd] leading-relaxed">
+              <div className="w-full rounded-2xl bg-slate-950/40 border border-white/25 p-6 sm:p-8 space-y-3 text-sm sm:text-base text-white leading-relaxed drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]">
                 {(lang === 'es'
                   ? PROPHETIC_WORD_5787.openingEs
                   : PROPHETIC_WORD_5787.openingEn
@@ -318,12 +338,12 @@ export const HomePage: React.FC<HomePageProps> = ({
               {PROPHETIC_WORD_5787.fruitSections.map((item) => (
                 <div
                   key={item.titleEs}
-                  className="w-full rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 sm:p-8 space-y-3"
+                  className="w-full rounded-2xl bg-slate-950/40 border border-white/25 p-6 sm:p-8 space-y-3"
                 >
-                  <h3 className="text-lg sm:text-xl font-extrabold font-display text-white tracking-wide border-b border-white/20 pb-2">
+                  <h3 className="text-lg sm:text-xl font-extrabold font-display text-white tracking-wide border-b border-white/25 pb-2 drop-shadow-[0_1px_4px_rgba(0,0,0,0.75)]">
                     {lang === 'es' ? item.titleEs : item.titleEn}
                   </h3>
-                  <div className="space-y-2.5 text-sm sm:text-base text-[#f0f6fd]/95 leading-relaxed">
+                  <div className="space-y-2.5 text-sm sm:text-base text-white leading-relaxed drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]">
                     {(lang === 'es' ? item.linesEs : item.linesEn).map((line, i) => (
                       <p key={i}>{line}</p>
                     ))}
@@ -332,13 +352,13 @@ export const HomePage: React.FC<HomePageProps> = ({
               ))}
 
               {/* Y VEO ALGO MÁS */}
-              <div className="w-full rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 sm:p-8 space-y-3">
-                <h3 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-wide border-b border-white/20 pb-2">
+              <div className="w-full rounded-2xl bg-slate-950/40 border border-white/25 p-6 sm:p-8 space-y-3">
+                <h3 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-wide border-b border-white/25 pb-2 drop-shadow-[0_1px_4px_rgba(0,0,0,0.75)]">
                   {lang === 'es'
                     ? PROPHETIC_WORD_5787.andISeeMore.titleEs
                     : PROPHETIC_WORD_5787.andISeeMore.titleEn}
                 </h3>
-                <div className="space-y-2.5 text-sm sm:text-base text-[#f0f6fd]/95 leading-relaxed">
+                <div className="space-y-2.5 text-sm sm:text-base text-white leading-relaxed drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]">
                   {(lang === 'es'
                     ? PROPHETIC_WORD_5787.andISeeMore.linesEs
                     : PROPHETIC_WORD_5787.andISeeMore.linesEn
@@ -349,13 +369,13 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
 
               {/* DECLARACIÓN FINAL (UNIFICADA DENTRO DE LA MISMA PALABRA PROFÉTICA) */}
-              <div className="w-full rounded-2xl bg-[#306692]/80 backdrop-blur-md border border-white/30 p-6 sm:p-8 space-y-4 shadow-xl">
-                <h3 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-wide border-b border-white/20 pb-2">
+              <div className="w-full rounded-2xl bg-[#1a3954]/50 border border-white/35 p-6 sm:p-8 space-y-4 shadow-xl">
+                <h3 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-wide border-b border-white/25 pb-2 drop-shadow-[0_1px_4px_rgba(0,0,0,0.75)]">
                   {lang === 'es'
                     ? PROPHETIC_WORD_5787.finalDeclaration.titleEs
                     : PROPHETIC_WORD_5787.finalDeclaration.titleEn}
                 </h3>
-                <div className="space-y-2.5 text-sm sm:text-base text-[#f0f6fd] leading-relaxed">
+                <div className="space-y-2.5 text-sm sm:text-base text-white leading-relaxed drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]">
                   {(lang === 'es'
                     ? PROPHETIC_WORD_5787.finalDeclaration.linesEs
                     : PROPHETIC_WORD_5787.finalDeclaration.linesEn
@@ -364,13 +384,13 @@ export const HomePage: React.FC<HomePageProps> = ({
                   ))}
                 </div>
 
-                <div className="pt-4 border-t border-white/25 space-y-3 text-center">
+                <div className="pt-4 border-t border-white/25 space-y-3 text-center drop-shadow-[0_1px_4px_rgba(0,0,0,0.75)]">
                   <p className="text-sm sm:text-base font-bold font-display text-white">
                     {lang === 'es'
                       ? PROPHETIC_WORD_5787.finalDeclaration.closingBannerEs
                       : PROPHETIC_WORD_5787.finalDeclaration.closingBannerEn}
                   </p>
-                  <p className="text-sm sm:text-base text-[#f0f6fd]">
+                  <p className="text-sm sm:text-base text-white">
                     {lang === 'es'
                       ? PROPHETIC_WORD_5787.finalDeclaration.closingShoutEs
                       : PROPHETIC_WORD_5787.finalDeclaration.closingShoutEn}
