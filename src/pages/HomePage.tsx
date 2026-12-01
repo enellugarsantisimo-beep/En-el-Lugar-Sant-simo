@@ -297,89 +297,90 @@ export const HomePage: React.FC<HomePageProps> = ({
               </span>
             </div>
 
-            {/* Opening Declaration */}
-            <div className="max-w-4xl mx-auto rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 sm:p-8 space-y-3 text-sm sm:text-base text-[#f0f6fd] leading-relaxed">
-              {(lang === 'es'
-                ? PROPHETIC_WORD_5787.openingEs
-                : PROPHETIC_WORD_5787.openingEn
-              ).map((line, idx) => (
-                <p
-                  key={idx}
-                  className={idx === 2 ? 'font-bold text-white text-base sm:text-lg' : ''}
-                >
-                  {line}
-                </p>
-              ))}
-            </div>
+            {/* Prophetic Cards Stack (All uniform full-width rectangles, stacked one below another) */}
+            <div className="max-w-4xl mx-auto space-y-5">
+              {/* Opening Declaration */}
+              <div className="w-full rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 sm:p-8 space-y-3 text-sm sm:text-base text-[#f0f6fd] leading-relaxed">
+                {(lang === 'es'
+                  ? PROPHETIC_WORD_5787.openingEs
+                  : PROPHETIC_WORD_5787.openingEn
+                ).map((line, idx) => (
+                  <p
+                    key={idx}
+                    className={idx === 2 ? 'font-bold text-white text-base sm:text-lg' : ''}
+                  >
+                    {line}
+                  </p>
+                ))}
+              </div>
 
-            {/* 9 Fruit Prophetic Declarations */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {/* 9 Fruit Prophetic Declarations */}
               {PROPHETIC_WORD_5787.fruitSections.map((item) => (
                 <div
                   key={item.titleEs}
-                  className="rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 space-y-3"
+                  className="w-full rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 sm:p-8 space-y-3"
                 >
-                  <h3 className="text-lg font-extrabold font-display text-white tracking-wide border-b border-white/20 pb-2">
+                  <h3 className="text-lg sm:text-xl font-extrabold font-display text-white tracking-wide border-b border-white/20 pb-2">
                     {lang === 'es' ? item.titleEs : item.titleEn}
                   </h3>
-                  <div className="space-y-2 text-xs sm:text-sm text-[#f0f6fd]/95 leading-relaxed">
+                  <div className="space-y-2.5 text-sm sm:text-base text-[#f0f6fd]/95 leading-relaxed">
                     {(lang === 'es' ? item.linesEs : item.linesEn).map((line, i) => (
                       <p key={i}>{line}</p>
                     ))}
                   </div>
                 </div>
               ))}
-            </div>
 
-            {/* Y VEO ALGO MÁS */}
-            <div className="max-w-4xl mx-auto rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 sm:p-8 space-y-3">
-              <h3 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-wide">
-                {lang === 'es'
-                  ? PROPHETIC_WORD_5787.andISeeMore.titleEs
-                  : PROPHETIC_WORD_5787.andISeeMore.titleEn}
-              </h3>
-              <div className="space-y-2.5 text-sm sm:text-base text-[#f0f6fd]/95 leading-relaxed">
-                {(lang === 'es'
-                  ? PROPHETIC_WORD_5787.andISeeMore.linesEs
-                  : PROPHETIC_WORD_5787.andISeeMore.linesEn
-                ).map((line, i) => (
-                  <p key={i}>{line}</p>
-                ))}
-              </div>
-            </div>
-
-            {/* DECLARACIÓN FINAL (UNIFICADA DENTRO DE LA MISMA PALABRA PROFÉTICA) */}
-            <div className="max-w-4xl mx-auto rounded-2xl bg-[#306692]/80 backdrop-blur-md border border-white/30 p-6 sm:p-10 space-y-4 shadow-xl">
-              <h3 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-wide">
-                {lang === 'es'
-                  ? PROPHETIC_WORD_5787.finalDeclaration.titleEs
-                  : PROPHETIC_WORD_5787.finalDeclaration.titleEn}
-              </h3>
-              <div className="space-y-2.5 text-sm sm:text-base text-[#f0f6fd] leading-relaxed">
-                {(lang === 'es'
-                  ? PROPHETIC_WORD_5787.finalDeclaration.linesEs
-                  : PROPHETIC_WORD_5787.finalDeclaration.linesEn
-                ).map((line, i) => (
-                  <p key={i}>{line}</p>
-                ))}
+              {/* Y VEO ALGO MÁS */}
+              <div className="w-full rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 p-6 sm:p-8 space-y-3">
+                <h3 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-wide border-b border-white/20 pb-2">
+                  {lang === 'es'
+                    ? PROPHETIC_WORD_5787.andISeeMore.titleEs
+                    : PROPHETIC_WORD_5787.andISeeMore.titleEn}
+                </h3>
+                <div className="space-y-2.5 text-sm sm:text-base text-[#f0f6fd]/95 leading-relaxed">
+                  {(lang === 'es'
+                    ? PROPHETIC_WORD_5787.andISeeMore.linesEs
+                    : PROPHETIC_WORD_5787.andISeeMore.linesEn
+                  ).map((line, i) => (
+                    <p key={i}>{line}</p>
+                  ))}
+                </div>
               </div>
 
-              <div className="pt-4 border-t border-white/25 space-y-3 text-center">
-                <p className="text-sm sm:text-base font-bold font-display text-white">
+              {/* DECLARACIÓN FINAL (UNIFICADA DENTRO DE LA MISMA PALABRA PROFÉTICA) */}
+              <div className="w-full rounded-2xl bg-[#306692]/80 backdrop-blur-md border border-white/30 p-6 sm:p-8 space-y-4 shadow-xl">
+                <h3 className="text-xl sm:text-2xl font-extrabold font-display text-white tracking-wide border-b border-white/20 pb-2">
                   {lang === 'es'
-                    ? PROPHETIC_WORD_5787.finalDeclaration.closingBannerEs
-                    : PROPHETIC_WORD_5787.finalDeclaration.closingBannerEn}
-                </p>
-                <p className="text-sm sm:text-base text-[#f0f6fd]">
-                  {lang === 'es'
-                    ? PROPHETIC_WORD_5787.finalDeclaration.closingShoutEs
-                    : PROPHETIC_WORD_5787.finalDeclaration.closingShoutEn}
-                </p>
-                <p className="text-lg sm:text-2xl font-black font-display text-white tracking-tight pt-1">
-                  {lang === 'es'
-                    ? PROPHETIC_WORD_5787.finalDeclaration.closingStampEs
-                    : PROPHETIC_WORD_5787.finalDeclaration.closingStampEn}
-                </p>
+                    ? PROPHETIC_WORD_5787.finalDeclaration.titleEs
+                    : PROPHETIC_WORD_5787.finalDeclaration.titleEn}
+                </h3>
+                <div className="space-y-2.5 text-sm sm:text-base text-[#f0f6fd] leading-relaxed">
+                  {(lang === 'es'
+                    ? PROPHETIC_WORD_5787.finalDeclaration.linesEs
+                    : PROPHETIC_WORD_5787.finalDeclaration.linesEn
+                  ).map((line, i) => (
+                    <p key={i}>{line}</p>
+                  ))}
+                </div>
+
+                <div className="pt-4 border-t border-white/25 space-y-3 text-center">
+                  <p className="text-sm sm:text-base font-bold font-display text-white">
+                    {lang === 'es'
+                      ? PROPHETIC_WORD_5787.finalDeclaration.closingBannerEs
+                      : PROPHETIC_WORD_5787.finalDeclaration.closingBannerEn}
+                  </p>
+                  <p className="text-sm sm:text-base text-[#f0f6fd]">
+                    {lang === 'es'
+                      ? PROPHETIC_WORD_5787.finalDeclaration.closingShoutEs
+                      : PROPHETIC_WORD_5787.finalDeclaration.closingShoutEn}
+                  </p>
+                  <p className="text-lg sm:text-2xl font-black font-display text-white tracking-tight pt-1">
+                    {lang === 'es'
+                      ? PROPHETIC_WORD_5787.finalDeclaration.closingStampEs
+                      : PROPHETIC_WORD_5787.finalDeclaration.closingStampEn}
+                  </p>
+                </div>
               </div>
             </div>
           </div>
