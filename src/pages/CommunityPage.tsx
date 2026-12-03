@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { PageId } from '../types';
 import { CHURCH_INFO } from '../data/churchData';
 import { useLanguage } from '../context/LanguageContext';
+import { LifeGroupFormModal, LifeGroupId } from '../components/common/LifeGroupFormModal';
 import {
   MessageCircle,
   HeartHandshake,
@@ -11,6 +12,7 @@ import {
   Smile,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
 } from 'lucide-react';
 
 interface CommunityPageProps {
@@ -145,6 +147,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
   onOpenPrayerModal,
 }) => {
   const { t } = useLanguage();
+  const [activeGroupModal, setActiveGroupModal] = useState<LifeGroupId | null>(null);
 
   const prevLabel = t('Imagen anterior', 'Previous image');
   const nextLabel = t('Siguiente imagen', 'Next image');
@@ -420,17 +423,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
               </div>
 
               <div className="pt-2">
-                <a
-                  href={`https://wa.me/${CHURCH_INFO.phoneClean}?text=${encodeURIComponent(
-                    'Hola, quiero recibir información para unirme al Grupo de Jóvenes.'
-                  )}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors"
+                <button
+                  type="button"
+                  onClick={() => setActiveGroupModal('jovenes')}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm cursor-pointer"
                 >
-                  <MessageCircle className="w-3.5 h-3.5" />
+                  <ClipboardList className="w-3.5 h-3.5" />
                   <span>{t('Unirme al Grupo de Jóvenes', 'Join Youth Group')}</span>
-                </a>
+                </button>
               </div>
             </div>
           </div>
@@ -460,17 +460,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
               </p>
 
               <div className="pt-2">
-                <a
-                  href={`https://wa.me/${CHURCH_INFO.phoneClean}?text=${encodeURIComponent(
-                    'Hola, queremos recibir información sobre el Grupo de Parejas.'
-                  )}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#eb1339] hover:bg-[#c90f30] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm"
+                <button
+                  type="button"
+                  onClick={() => setActiveGroupModal('parejas')}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm cursor-pointer"
                 >
                   <HeartHandshake className="w-4 h-4" />
-                  <span>{t('Conectar con el Grupo de Parejas', 'Connect with Couples Group')}</span>
-                </a>
+                  <span>{t('Unirme al Grupo de Parejas', 'Join Couples Group')}</span>
+                </button>
               </div>
             </div>
 
@@ -505,17 +502,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
               </p>
 
               <div className="pt-2">
-                <a
-                  href={`https://wa.me/${CHURCH_INFO.phoneClean}?text=${encodeURIComponent(
-                    'Hola, quiero recibir información sobre el Grupo de Damas.'
-                  )}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors"
+                <button
+                  type="button"
+                  onClick={() => setActiveGroupModal('mujeres')}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm cursor-pointer"
                 >
                   <Users className="w-3.5 h-3.5" />
                   <span>{t('Unirme al Grupo de Damas', 'Join Women’s Group')}</span>
-                </a>
+                </button>
               </div>
             </div>
           </div>
@@ -542,17 +536,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
               </p>
 
               <div className="pt-2">
-                <a
-                  href={`https://wa.me/${CHURCH_INFO.phoneClean}?text=${encodeURIComponent(
-                    'Hola, quiero recibir información sobre el Grupo de Hombres.'
-                  )}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm"
+                <button
+                  type="button"
+                  onClick={() => setActiveGroupModal('hombres')}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm cursor-pointer"
                 >
                   <Shield className="w-3.5 h-3.5" />
                   <span>{t('Unirme al Grupo de Hombres', 'Join Men’s Group')}</span>
-                </a>
+                </button>
               </div>
             </div>
 
@@ -587,17 +578,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
               </p>
 
               <div className="pt-2">
-                <a
-                  href={`https://wa.me/${CHURCH_INFO.phoneClean}?text=${encodeURIComponent(
-                    'Hola, quiero recibir información sobre Holy Kids (Escuela Infantil).'
-                  )}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm"
+                <button
+                  type="button"
+                  onClick={() => setActiveGroupModal('holy-kids')}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors shadow-sm cursor-pointer"
                 >
                   <Smile className="w-4 h-4" />
-                  <span>{t('Más información de Holy Kids', 'Learn More About Holy Kids')}</span>
-                </a>
+                  <span>{t('Unirme al Grupo Holy Kids', 'Join Holy Kids Group')}</span>
+                </button>
               </div>
             </div>
           </div>
@@ -615,6 +603,12 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
           </p>
         </div>
       </section>
+
+      {/* Pop-up Form Modal tailored for each Life Group */}
+      <LifeGroupFormModal
+        groupId={activeGroupModal}
+        onClose={() => setActiveGroupModal(null)}
+      />
     </div>
   );
 };
