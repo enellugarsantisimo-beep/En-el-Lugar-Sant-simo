@@ -118,16 +118,113 @@ const GROUP_CONFIGS: Record<LifeGroupId, GroupFormConfig> = {
   },
 };
 
+const SECTOR_OPTIONS: Record<
+  LifeGroupId,
+  Array<{ value: string; labelEs: string; labelEn: string }>
+> = {
+  jovenes: [
+    {
+      value: 'Barrio La Felicidad (Cra 79 # 19A-87)',
+      labelEs: 'Barrio La Felicidad (Cra 79 # 19A-87)',
+      labelEn: 'La Felicidad Neighborhood (Cra 79 # 19A-87)',
+    },
+    {
+      value: 'Modelia / Salitre (Av. Calle 24 #72b-30)',
+      labelEs: 'Modelia / Salitre (Av. Calle 24 #72b-30)',
+      labelEn: 'Modelia / Salitre (Av. Calle 24 #72b-30)',
+    },
+    { value: 'Urb. Carlos Lleras', labelEs: 'Urb. Carlos Lleras', labelEn: 'Urb. Carlos Lleras' },
+    { value: 'Virtual', labelEs: 'Virtual', labelEn: 'Online' },
+    {
+      value: 'Otro sector de Bogotá',
+      labelEs: 'Otro sector de Bogotá',
+      labelEn: 'Another area in Bogotá',
+    },
+  ],
+  parejas: [
+    {
+      value: 'Modelia / Salitre (Cra 72C # 22A-77)',
+      labelEs: 'Modelia / Salitre (Cra 72C # 22A-77)',
+      labelEn: 'Modelia / Salitre (Cra 72C # 22A-77)',
+    },
+    {
+      value: 'Templo Central (Av. Calle 24 #72b-30)',
+      labelEs: 'Templo Central (Av. Calle 24 #72b-30)',
+      labelEn: 'Main Campus (Av. Calle 24 #72b-30)',
+    },
+    { value: 'Urb. Carlos Lleras', labelEs: 'Urb. Carlos Lleras', labelEn: 'Urb. Carlos Lleras' },
+    { value: 'Virtual', labelEs: 'Virtual', labelEn: 'Online' },
+    {
+      value: 'Otro sector de Bogotá',
+      labelEs: 'Otro sector de Bogotá',
+      labelEn: 'Another area in Bogotá',
+    },
+  ],
+  mujeres: [
+    { value: 'Modelia / Salitre', labelEs: 'Modelia / Salitre', labelEn: 'Modelia / Salitre' },
+    { value: 'Urb. Carlos Lleras', labelEs: 'Urb. Carlos Lleras', labelEn: 'Urb. Carlos Lleras' },
+    { value: 'Conjunto Intisuyu', labelEs: 'Conjunto Intisuyu', labelEn: 'Conjunto Intisuyu' },
+    {
+      value: 'Virtual (Jueves 7:00 p. m.)',
+      labelEs: 'Virtual (Jueves 7:00 p. m.)',
+      labelEn: 'Online (Thursdays 7:00 PM)',
+    },
+    {
+      value: 'Otro sector de Bogotá',
+      labelEs: 'Otro sector de Bogotá',
+      labelEn: 'Another area in Bogotá',
+    },
+  ],
+  hombres: [
+    {
+      value: 'Urb. Carlos Lleras (Cll 23C # 69F-65)',
+      labelEs: 'Urb. Carlos Lleras (Cll 23C # 69F-65)',
+      labelEn: 'Urb. Carlos Lleras (Cll 23C # 69F-65)',
+    },
+    {
+      value: 'Modelia / Salitre (Av. Calle 24 #72b-30)',
+      labelEs: 'Modelia / Salitre (Av. Calle 24 #72b-30)',
+      labelEn: 'Modelia / Salitre (Av. Calle 24 #72b-30)',
+    },
+    {
+      value: 'Virtual (Jueves 7:00 p. m.)',
+      labelEs: 'Virtual (Jueves 7:00 p. m.)',
+      labelEn: 'Online (Thursdays 7:00 PM)',
+    },
+    {
+      value: 'Otro sector de Bogotá',
+      labelEs: 'Otro sector de Bogotá',
+      labelEn: 'Another area in Bogotá',
+    },
+  ],
+  'holy-kids': [
+    {
+      value: 'Templo Central · Modelia / Salitre (Av. Calle 24 #72b-30)',
+      labelEs: 'Templo Central · Modelia / Salitre (Av. Calle 24 #72b-30)',
+      labelEn: 'Main Campus · Modelia / Salitre (Av. Calle 24 #72b-30)',
+    },
+    { value: 'Urb. Carlos Lleras', labelEs: 'Urb. Carlos Lleras', labelEn: 'Urb. Carlos Lleras' },
+    { value: 'Barrio La Felicidad', labelEs: 'Barrio La Felicidad', labelEn: 'La Felicidad' },
+    {
+      value: 'Otro sector de Bogotá',
+      labelEs: 'Otro sector de Bogotá',
+      labelEn: 'Another area in Bogotá',
+    },
+  ],
+};
+
 export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
   groupId,
   onClose,
 }) => {
   const { lang, t } = useLanguage();
 
-  // Shared fields
+  // Shared fields (all 5 forms include Sector / Sede cercana + Barrio/Ubicación)
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [locationSector, setLocationSector] = useState('Modelia / Salitre');
+  const [neighborhood, setNeighborhood] = useState('');
   const [modality, setModality] = useState('Presencial');
   const [message, setMessage] = useState('');
 
@@ -136,7 +233,6 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
   const [partnerName, setPartnerName] = useState('');
   const [coupleStage, setCoupleStage] = useState('Matrimonio');
   const [yearsTogether, setYearsTogether] = useState('');
-  const [womenSector, setWomenSector] = useState('Modelia / Salitre');
   const [womenFocus, setWomenFocus] = useState('Crecimiento espiritual y Palabra');
   const [menRole, setMenRole] = useState('Esposo / Padre de familia');
   const [childName, setChildName] = useState('');
@@ -151,13 +247,14 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
     setFullName('');
     setPhone('');
     setEmail('');
+    setLocationSector(groupId ? SECTOR_OPTIONS[groupId][0].value : 'Modelia / Salitre');
+    setNeighborhood('');
     setModality('Presencial');
     setMessage('');
     setYouthAgeRange('Jóvenes (16 a 26 años)');
     setPartnerName('');
     setCoupleStage('Matrimonio');
     setYearsTogether('');
-    setWomenSector('Modelia / Salitre');
     setWomenFocus('Crecimiento espiritual y Palabra');
     setMenRole('Esposo / Padre de familia');
     setChildName('');
@@ -209,7 +306,6 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
       lines.push(`• ${t('Nombre', 'Name')}: ${fullName.trim()}`);
       lines.push(`• ${t('WhatsApp / Teléfono', 'WhatsApp / Phone')}: ${phone.trim()}`);
       if (email.trim()) lines.push(`• ${t('Correo', 'Email')}: ${email.trim()}`);
-      lines.push(`• ${t('Sector / Sede', 'Sector / Group')}: ${womenSector}`);
       lines.push(`• ${t('Área de interés', 'Area of interest')}: ${womenFocus}`);
     } else if (groupId === 'hombres') {
       lines.push(`🛡️ *${t('Inscripción · Grupo de Hombres', 'Registration · Men’s Group')}*`);
@@ -228,6 +324,11 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
       if (childAllergies.trim()) {
         lines.push(`• ${t('Observaciones / Alergias', 'Notes / Allergies')}: ${childAllergies.trim()}`);
       }
+    }
+
+    lines.push(`• ${t('Sector o sede cercana', 'Nearest sector or group')}: ${locationSector}`);
+    if (neighborhood.trim()) {
+      lines.push(`• ${t('Barrio / Ubicación', 'Neighborhood / Location')}: ${neighborhood.trim()}`);
     }
 
     if (message.trim()) {
@@ -412,6 +513,41 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
               </div>
             </div>
 
+            {/* Shared Location Fields across ALL 5 forms (matching Grupo de Damas) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('Sector o sede cercana', 'Nearest sector or group')}
+                </label>
+                <select
+                  value={locationSector}
+                  onChange={(e) => setLocationSector(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                >
+                  {SECTOR_OPTIONS[groupId].map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {lang === 'es' ? opt.labelEs : opt.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {locationSector === 'Otro sector de Bogotá'
+                    ? t('¿En qué barrio o sector vives?', 'What neighborhood or area?')
+                    : t('Barrio / Ubicación (Opcional)', 'Neighborhood / Location (Optional)')}
+                </label>
+                <input
+                  type="text"
+                  required={locationSector === 'Otro sector de Bogotá'}
+                  placeholder={t('Ej. Modelia, Hayuelos, Salitre...', 'E.g. Modelia, Salitre, Fontibón...')}
+                  value={neighborhood}
+                  onChange={(e) => setNeighborhood(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                />
+              </div>
+            </div>
+
             {/* Specific Fields for JÓVENES */}
             {groupId === 'jovenes' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -489,50 +625,28 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
 
             {/* Specific Fields for DAMAS */}
             {groupId === 'mujeres' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {t('Sector o sede cercana', 'Nearest sector or group')}
-                  </label>
-                  <select
-                    value={womenSector}
-                    onChange={(e) => setWomenSector(e.target.value)}
-                    className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 ${config.ringClass}`}
-                  >
-                    <option value="Modelia / Salitre">Modelia / Salitre</option>
-                    <option value="Urb. Carlos Lleras">Urb. Carlos Lleras</option>
-                    <option value="Conjunto Intisuyu">Conjunto Intisuyu</option>
-                    <option value="Virtual (Jueves 7:00 p. m.)">
-                      {t('Virtual (Jueves 7:00 p. m.)', 'Online (Thursdays 7:00 PM)')}
-                    </option>
-                    <option value="Otro sector de Bogotá">
-                      {t('Otro sector de Bogotá', 'Another area in Bogotá')}
-                    </option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {t('¿Qué buscas fortalecer?', 'Main focus')}
-                  </label>
-                  <select
-                    value={womenFocus}
-                    onChange={(e) => setWomenFocus(e.target.value)}
-                    className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 ${config.ringClass}`}
-                  >
-                    <option value="Crecimiento espiritual y Palabra">
-                      {t('Crecimiento espiritual y Palabra', 'Spiritual growth & the Word')}
-                    </option>
-                    <option value="Oración e intercesión">
-                      {t('Oración e intercesión', 'Prayer & intercession')}
-                    </option>
-                    <option value="Comunidad y compañerismo">
-                      {t('Comunidad y compañerismo', 'Community & fellowship')}
-                    </option>
-                    <option value="Apoyo familiar">
-                      {t('Apoyo familiar', 'Family support')}
-                    </option>
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t('¿Qué buscas fortalecer?', 'Main focus')}
+                </label>
+                <select
+                  value={womenFocus}
+                  onChange={(e) => setWomenFocus(e.target.value)}
+                  className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 ${config.ringClass}`}
+                >
+                  <option value="Crecimiento espiritual y Palabra">
+                    {t('Crecimiento espiritual y Palabra', 'Spiritual growth & the Word')}
+                  </option>
+                  <option value="Oración e intercesión">
+                    {t('Oración e intercesión', 'Prayer & intercession')}
+                  </option>
+                  <option value="Comunidad y compañerismo">
+                    {t('Comunidad y compañerismo', 'Community & fellowship')}
+                  </option>
+                  <option value="Apoyo familiar">
+                    {t('Apoyo familiar', 'Family support')}
+                  </option>
+                </select>
               </div>
             )}
 
@@ -568,9 +682,7 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
                     onChange={(e) => setModality(e.target.value)}
                     className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 ${config.ringClass}`}
                   >
-                    <option value="Presencial (Urb. Carlos Lleras)">
-                      {t('Presencial (Urb. Carlos Lleras)', 'In-Person (Urb. Carlos Lleras)')}
-                    </option>
+                    <option value="Presencial">{t('Presencial', 'In-Person')}</option>
                     <option value="Virtual (Jueves 7:00 p. m.)">
                       {t('Virtual (Jueves 7:00 p. m.)', 'Online (Thursdays 7:00 PM)')}
                     </option>
