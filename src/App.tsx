@@ -11,6 +11,7 @@ import { CommunityPage } from './pages/CommunityPage';
 import { LiveContentPage } from './pages/LiveContentPage';
 import { EventsInfoPage } from './pages/EventsInfoPage';
 import { ContactCarePage } from './pages/ContactCarePage';
+import { StorePage } from './pages/StorePage';
 import { DonatePage } from './pages/DonatePage';
 
 function AppContent() {
@@ -38,6 +39,10 @@ function AppContent() {
       case 'contacto':
       case 'acompanamiento':
         return 'sos';
+      case 'tienda':
+      case 'store':
+      case 'salvavidas':
+        return 'tienda';
       case 'dona':
       case 'donaciones':
       case 'donate':
@@ -111,6 +116,13 @@ function AppContent() {
       case 'sos':
         return (
           <ContactCarePage
+            onNavigate={handleNavigate}
+            onOpenPrayerModal={() => setIsPrayerModalOpen(true)}
+          />
+        );
+      case 'tienda':
+        return (
+          <StorePage
             onNavigate={handleNavigate}
             onOpenPrayerModal={() => setIsPrayerModalOpen(true)}
           />

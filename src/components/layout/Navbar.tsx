@@ -78,7 +78,6 @@ export const Navbar: React.FC<NavbarProps> = ({
       labelEs: 'Tienda',
       labelEn: 'Store',
       icon: ShoppingBag,
-      externalUrl: CHURCH_INFO.salvavidasBookUrl,
     },
   ];
 
