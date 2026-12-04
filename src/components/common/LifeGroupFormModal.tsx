@@ -9,11 +9,14 @@ import {
   Shield,
   Smile,
   Sparkles,
+  Mail,
 } from 'lucide-react';
 import { CHURCH_INFO } from '../../data/churchData';
 import { useLanguage } from '../../context/LanguageContext';
 
 export type LifeGroupId = 'jovenes' | 'parejas' | 'mujeres' | 'hombres' | 'holy-kids';
+
+const CONSOLIDATION_EMAIL = 'consolidacion.eels@gmail.com';
 
 interface LifeGroupFormModalProps {
   groupId: LifeGroupId | null;
@@ -239,8 +242,10 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
   const [childAgeRange, setChildAgeRange] = useState('6 a 8 años');
   const [childAllergies, setChildAllergies] = useState('');
 
+  const [deliveryMethod, setDeliveryMethod] = useState<'whatsapp' | 'email'>('whatsapp');
   const [submitted, setSubmitted] = useState(false);
   const whatsappLinkRef = useRef<HTMLAnchorElement>(null);
+  const emailLinkRef = useRef<HTMLAnchorElement>(null);
 
   // Reset fields cleanly whenever opening a different group form
   useEffect(() => {
@@ -260,6 +265,7 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
     setChildName('');
     setChildAgeRange('6 a 8 años');
     setChildAllergies('');
+    setDeliveryMethod('whatsapp');
     setSubmitted(false);
   }, [groupId]);
 
@@ -338,14 +344,24 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
     return lines.join('\n');
   };
 
+  const formattedMessage = buildWhatsappMessage();
   const whatsappUrl = `https://wa.me/${CHURCH_INFO.phoneClean}?text=${encodeURIComponent(
-    buildWhatsappMessage()
+    formattedMessage
   )}`;
+  const emailSubject = `${lang === 'es' ? config.titleEs : config.titleEn} - ${fullName.trim() || t('Nueva inscripción', 'New registration')}`;
+  const emailBody = formattedMessage.replace(/\*/g, '');
+  const mailtoUrl = `mailto:${CONSOLIDATION_EMAIL}?subject=${encodeURIComponent(
+    emailSubject
+  )}&body=${encodeURIComponent(emailBody)}`;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitted(true);
-    whatsappLinkRef.current?.click();
+    if (deliveryMethod === 'email') {
+      emailLinkRef.current?.click();
+    } else {
+      whatsappLinkRef.current?.click();
+    }
   };
 
   return (
@@ -361,6 +377,12 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
         href={whatsappUrl}
         target="_blank"
         rel="noopener noreferrer"
+        className="hidden"
+        aria-hidden="true"
+      />
+      <a
+        ref={emailLinkRef}
+        href={mailtoUrl}
         className="hidden"
         aria-hidden="true"
       />
@@ -415,20 +437,27 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
                 {buildWhatsappMessage()}
               </p>
             </div>
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+            <div className="flex flex-col gap-2.5 pt-2">
               <a
                 href={whatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full sm:w-auto px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5"
+                className="w-full px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5"
               >
                 <MessageCircle className="w-4 h-4" />
                 <span>{t('Enviar por WhatsApp (+57 305 4351398)', 'Send via WhatsApp (+57 305 4351398)')}</span>
               </a>
+              <a
+                href={mailtoUrl}
+                className="w-full px-5 py-2.5 bg-[#f0f6fd] hover:bg-[#e1edf9] text-[#306692] border border-[#306692]/25 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5"
+              >
+                <Mail className="w-4 h-4" />
+                <span>{t(`Enviar al correo (${CONSOLIDATION_EMAIL})`, `Send via Email (${CONSOLIDATION_EMAIL})`)}</span>
+              </a>
               <button
                 type="button"
                 onClick={onClose}
-                className="w-full sm:w-auto px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                className="w-full px-5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
               >
                 {t('Cerrar', 'Close')}
               </button>
@@ -759,12 +788,49 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
               />
             </div>
 
+            {/* Canal de envío directo: WhatsApp o Correo consolidacion.eels@gmail.com */}
+            <div className="space-y-2 pt-1">
+              <span className="block text-xs font-semibold text-slate-700">
+                {t('¿Por dónde deseas enviar tu formulario?', 'How would you like to send your form?')}
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeliveryMethod('whatsapp')}
+                  className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                    deliveryMethod === 'whatsapp'
+                      ? 'bg-[#f0f6fd] border-[#306692] text-[#306692]'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('WhatsApp (+57 305 4351398)', 'WhatsApp (+57 305 4351398)')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeliveryMethod('email')}
+                  className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                    deliveryMethod === 'email'
+                      ? 'bg-[#f0f6fd] border-[#306692] text-[#306692]'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <Mail className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{CONSOLIDATION_EMAIL}</span>
+                </button>
+              </div>
+            </div>
+
             <button
               type="submit"
               className="w-full py-3 px-4 bg-[#306692] hover:bg-[#245075] text-white font-semibold text-xs sm:text-sm rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
-              <span>{t('Enviar formulario', 'Submit form')}</span>
+              <span>
+                {deliveryMethod === 'email'
+                  ? t(`Enviar formulario a ${CONSOLIDATION_EMAIL}`, `Send form to ${CONSOLIDATION_EMAIL}`)
+                  : t('Enviar formulario por WhatsApp', 'Send form via WhatsApp')}
+              </span>
             </button>
           </form>
         )}

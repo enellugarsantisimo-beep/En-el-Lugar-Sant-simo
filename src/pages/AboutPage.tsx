@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { PageId } from '../types';
+import { CHURCH_INFO } from '../data/churchData';
 import { useLanguage } from '../context/LanguageContext';
-import { Compass, Sparkles, ArrowUpRight } from 'lucide-react';
+import { Compass, Sparkles, ArrowUpRight, MessageCircle } from 'lucide-react';
 
 interface AboutPageProps {
   onNavigate: (page: PageId) => void;
@@ -190,6 +191,22 @@ export const AboutPage: React.FC<AboutPageProps> = ({
                 'Explore the 9 steps of our Growth Track. Hover over (or tap on mobile) any step to display its description beside it.'
               )}
             </p>
+            <div className="pt-1">
+              <a
+                href={`https://wa.me/${CHURCH_INFO.phoneClean}?text=${encodeURIComponent(
+                  t(
+                    'Hola, quiero realizar mi inscripción en la Ruta de Crecimiento.',
+                    'Hello, I would like to register for the Growth Track.'
+                  )
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-6 py-3 bg-[#306692] hover:bg-[#245075] text-white text-xs sm:text-sm font-semibold rounded-xl shadow-sm transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>{t('Inscripción', 'Register')}</span>
+              </a>
+            </div>
           </div>
         </div>
       </section>
@@ -205,15 +222,31 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             if (e.target === e.currentTarget) setPinnedStep(null);
           }}
         >
-          {/* Header inside stage (Title first, subtitle below) */}
-          <div className="flex flex-col items-start gap-1.5 pb-6 sm:pb-8 mb-6 sm:mb-8 border-b border-[#306692]/25 relative z-10 max-w-sm">
-            <h2 className="text-xl sm:text-2xl font-bold font-display text-slate-900 tracking-tight">
-              {t('Escalera de Formación', 'Formation Stairway')}
-            </h2>
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#306692] uppercase tracking-widest">
-              <Sparkles className="w-4 h-4" />
-              <span>{t('9 Niveles de Crecimiento', '9 Levels of Growth')}</span>
+          {/* Header inside stage (Title first, subtitle below) + Inscripción CTA */}
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-6 sm:pb-8 mb-6 sm:mb-8 border-b border-[#306692]/25 relative z-10">
+            <div className="flex flex-col items-start gap-1.5 max-w-sm">
+              <h2 className="text-xl sm:text-2xl font-bold font-display text-slate-900 tracking-tight">
+                {t('Escalera de Formación', 'Formation Stairway')}
+              </h2>
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#306692] uppercase tracking-widest">
+                <Sparkles className="w-4 h-4" />
+                <span>{t('9 Niveles de Crecimiento', '9 Levels of Growth')}</span>
+              </div>
             </div>
+            <a
+              href={`https://wa.me/${CHURCH_INFO.phoneClean}?text=${encodeURIComponent(
+                t(
+                  'Hola, quiero realizar mi inscripción en la Ruta de Crecimiento.',
+                  'Hello, I would like to register for the Growth Track.'
+                )
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-white hover:bg-[#f0f6fd] text-[#306692] border border-white/40 text-xs sm:text-sm font-bold rounded-xl shadow-md transition-colors"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>{t('Inscripción', 'Register')}</span>
+            </a>
           </div>
 
           {/* Staircase Nodes: ascending 1 (bottom-left) -> 9 (top-right) across ALL devices */}

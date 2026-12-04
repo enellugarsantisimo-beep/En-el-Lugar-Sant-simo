@@ -19,6 +19,7 @@ import {
   Heart,
   Globe,
   ExternalLink,
+  ShoppingBag,
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -72,6 +73,13 @@ export const Navbar: React.FC<NavbarProps> = ({
     },
     { id: 'info', labelEs: 'Info', labelEn: 'Info', icon: Calendar },
     { id: 'sos', labelEs: 'S.O.S', labelEn: 'S.O.S', icon: LifeBuoy },
+    {
+      id: 'tienda',
+      labelEs: 'Tienda',
+      labelEn: 'Store',
+      icon: ShoppingBag,
+      externalUrl: CHURCH_INFO.salvavidasBookUrl,
+    },
   ];
 
   const handleNavClick = (page: PageId) => {
@@ -140,8 +148,8 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           </button>
 
-          {/* Zone 2: 8 Nav links (Nosotros .. S.O.S) */}
-          <nav className="hidden xl:flex items-center gap-4 2xl:gap-5 text-[13px] font-medium">
+          {/* Zone 2: Nav links (Nosotros .. Tienda) */}
+          <nav className="hidden xl:flex items-center gap-3.5 2xl:gap-5 text-[13px] font-medium">
             {navItems.map((item) => {
               const label = lang === 'en' ? item.labelEn : item.labelEs;
               if (item.externalUrl) {

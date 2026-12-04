@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseIcsForMonth } from './src/utils/icsCalendar.ts';
@@ -28,9 +29,234 @@ function getDefaultBogotaYearMonth(): { year: number; month: number } {
   };
 }
 
+function getWompiConfig() {
+  const publicKey = (process.env.WOMPI_PUBLIC_KEY || '').trim();
+  const integritySecret = (process.env.WOMPI_INTEGRITY_SECRET || '').trim();
+  const privateKey = (process.env.WOMPI_PRIVATE_KEY || '').trim();
+  const eventsSecret = (process.env.WOMPI_EVENTS_SECRET || '').trim();
+
+  const isPlaceholder = (val: string) =>
+    !val || val.startsWith('MY_') || val === 'undefined' || val === 'null';
+
+  const validPublicKey = !isPlaceholder(publicKey) ? publicKey : '';
+  const validIntegrity = !isPlaceholder(integritySecret) ? integritySecret : '';
+  const isSandbox = validPublicKey.startsWith('pub_test_');
+
+  return {
+    configured: Boolean(validPublicKey && validIntegrity),
+    publicKey: validPublicKey,
+    integritySecret: validIntegrity,
+    privateKey: !isPlaceholder(privateKey) ? privateKey : '',
+    eventsSecret: !isPlaceholder(eventsSecret) ? eventsSecret : '',
+    environment: validPublicKey ? (isSandbox ? 'sandbox' : 'production') : 'unconfigured',
+    apiBaseUrl: isSandbox ? 'https://sandbox.wompi.co/v1' : 'https://production.wompi.co/v1',
+  };
+}
+
+const ALLOWED_DONATION_TYPES = new Set(['Ofrenda', 'Diezmo', 'Misiones', 'Apoyo Social']);
+
+function buildSafeRedirectUrl(req: express.Request): string {
+  const configuredAppUrl = (process.env.APP_URL || '').trim();
+  if (configuredAppUrl && !configuredAppUrl.startsWith('MY_')) {
+    try {
+      const parsed = new URL(configuredAppUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return `${parsed.origin}/#/dona`;
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  const forwardedProto = req.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const protocol = forwardedProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
+  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || 'localhost:3000';
+  return `${protocol}://${host}/#/dona`;
+}
+
 async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
+  app.use(express.json({ limit: '100kb' }));
+
+  app.get('/api/wompi/status', (_req, res) => {
+    const cfg = getWompiConfig();
+    return res.json({
+      configured: cfg.configured,
+      environment: cfg.environment,
+    });
+  });
+
+  app.post('/api/wompi/checkout', (req, res) => {
+    const { amountCOP, donorName, donorEmail, donorPhone, donationType } = req.body ?? {};
+
+    const parsedAmount = Number(amountCOP);
+    if (!Number.isFinite(parsedAmount) || !Number.isInteger(parsedAmount) || parsedAmount < 1500 || parsedAmount > 500000000) {
+      return res.status(400).json({
+        error: 'El monto debe ser un valor entero entre $1.500 y $500.000.000 COP.',
+      });
+    }
+
+    const cleanName = typeof donorName === 'string' ? donorName.trim().slice(0, 120) : '';
+    if (cleanName.length < 2) {
+      return res.status(400).json({
+        error: 'Por favor ingresa tu nombre completo.',
+      });
+    }
+
+    const cleanEmail = typeof donorEmail === 'string' ? donorEmail.trim().slice(0, 160) : '';
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(cleanEmail)) {
+      return res.status(400).json({
+        error: 'Por favor ingresa un correo electrónico válido.',
+      });
+    }
+
+    const cleanPhone =
+      typeof donorPhone === 'string' ? donorPhone.replace(/[^\d+\-\s]/g, '').trim().slice(0, 25) : '';
+    const cleanType =
+      typeof donationType === 'string' && ALLOWED_DONATION_TYPES.has(donationType)
+        ? donationType
+        : 'Ofrenda';
+
+    const amountInCents = parsedAmount * 100;
+    const currency = 'COP';
+    const typeSlug = cleanType.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 6) || 'OFR';
+    const reference = `EELS-${typeSlug}-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+    const cfg = getWompiConfig();
+    if (!cfg.configured) {
+      return res.json({
+        configured: false,
+        environment: 'unconfigured',
+        reference,
+        currency,
+        amountInCents,
+        donationType: cleanType,
+      });
+    }
+
+    const signaturePayload = `${reference}${amountInCents}${currency}${cfg.integritySecret}`;
+    const integritySignature = crypto.createHash('sha256').update(signaturePayload).digest('hex');
+    const redirectUrl = buildSafeRedirectUrl(req);
+
+    const checkoutParams = new URLSearchParams({
+      'public-key': cfg.publicKey,
+      currency,
+      'amount-in-cents': String(amountInCents),
+      reference,
+      'signature:integrity': integritySignature,
+      'redirect-url': redirectUrl,
+      'customer-data:email': cleanEmail,
+      'customer-data:full-name': cleanName,
+    });
+    if (cleanPhone) {
+      checkoutParams.set('customer-data:phone-number', cleanPhone);
+    }
+
+    return res.json({
+      configured: true,
+      environment: cfg.environment,
+      reference,
+      currency,
+      amountInCents,
+      donationType: cleanType,
+      checkoutUrl: `https://checkout.wompi.co/p/?${checkoutParams.toString()}`,
+    });
+  });
+
+  app.get('/api/wompi/transaction/:id', async (req, res) => {
+    const txId = (req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(txId)) {
+      return res.status(400).json({ error: 'ID de transacción inválido.' });
+    }
+
+    const cfg = getWompiConfig();
+    if (!cfg.configured) {
+      return res.status(503).json({ error: 'Pasarela Wompi aún no configurada.' });
+    }
+
+    try {
+      const wompiRes = await fetch(`${cfg.apiBaseUrl}/transactions/${encodeURIComponent(txId)}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!wompiRes.ok) {
+        return res.status(wompiRes.status).json({ error: 'No se pudo consultar la transacción en Wompi.' });
+      }
+      const payload = (await wompiRes.json()) as {
+        data?: {
+          id?: string;
+          status?: string;
+          reference?: string;
+          amount_in_cents?: number;
+          currency?: string;
+          payment_method_type?: string;
+        };
+      };
+      const tx = payload?.data;
+      if (!tx) {
+        return res.status(404).json({ error: 'Transacción no encontrada.' });
+      }
+      return res.json({
+        id: tx.id,
+        status: tx.status,
+        reference: tx.reference,
+        amountInCents: tx.amount_in_cents,
+        currency: tx.currency,
+        paymentMethodType: tx.payment_method_type,
+      });
+    } catch {
+      return res.status(502).json({ error: 'Error al consultar el estado de la transacción en Wompi.' });
+    }
+  });
+
+  app.post('/api/wompi/webhook', (req, res) => {
+    const cfg = getWompiConfig();
+    if (!cfg.eventsSecret) {
+      return res.status(503).json({ error: 'WOMPI_EVENTS_SECRET no configurado.' });
+    }
+
+    const body = req.body as {
+      event?: string;
+      data?: { transaction?: Record<string, unknown> };
+      signature?: { properties?: string[]; checksum?: string };
+      timestamp?: number | string;
+    };
+
+    const properties = body?.signature?.properties;
+    const providedChecksum =
+      typeof body?.signature?.checksum === 'string' ? body.signature.checksum.trim().toLowerCase() : '';
+    const timestamp = body?.timestamp;
+
+    if (!Array.isArray(properties) || !providedChecksum || timestamp === undefined) {
+      return res.status(400).json({ error: 'Evento Wompi inválido.' });
+    }
+
+    const resolvePath = (obj: unknown, dotPath: string): string => {
+      const parts = dotPath.split('.');
+      let current: unknown = obj;
+      for (const part of parts) {
+        if (current && typeof current === 'object' && part in (current as Record<string, unknown>)) {
+          current = (current as Record<string, unknown>)[part];
+        } else {
+          return '';
+        }
+      }
+      return current === undefined || current === null ? '' : String(current);
+    };
+
+    const concatenated =
+      properties.map((prop) => resolvePath(body.data, prop)).join('') + String(timestamp) + cfg.eventsSecret;
+    const expectedChecksum = crypto.createHash('sha256').update(concatenated).digest('hex').toLowerCase();
+
+    const a = Buffer.from(expectedChecksum, 'utf8');
+    const b = Buffer.from(providedChecksum, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(401).json({ error: 'Firma de evento Wompi inválida.' });
+    }
+
+    return res.json({ received: true, event: body.event ?? 'unknown' });
+  });
 
   app.get('/api/calendar', async (req, res) => {
     try {

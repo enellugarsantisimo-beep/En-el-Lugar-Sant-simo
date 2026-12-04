@@ -300,12 +300,12 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
           <nav className="flex items-center gap-2 text-xs text-slate-500">
             <button
               onClick={() => onNavigate('nosotros')}
-              className="hover:text-[#eb1339] transition-colors cursor-pointer"
+              className="hover:text-[#306692] transition-colors cursor-pointer"
             >
               {t('Nosotros', 'About Us')}
             </button>
             <span>/</span>
-            <span className="text-[#eb1339] font-semibold">
+            <span className="text-[#306692] font-semibold">
               {t('Grupos de vida', 'Life Groups')}
             </span>
           </nav>
@@ -318,7 +318,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                   'You Were Not Created to Live Faith Alone'
                 )}
               </h1>
-              <span className="text-xs font-bold text-[#eb1339] uppercase tracking-widest block">
+              <span className="text-xs font-bold text-[#306692] uppercase tracking-widest block">
                 {t('Grupos de vida · Comunidad y Liderazgo', 'Life Groups · Community & Leadership')}
               </span>
             </div>
@@ -338,10 +338,10 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-12 items-center">
             <div className="md:col-span-7 p-8 sm:p-10 lg:p-14 space-y-5 flex flex-col justify-center">
               <div className="space-y-1.5">
-                <h2 className="text-3xl sm:text-4xl font-bold font-display text-[#306692] tracking-tight">
+                <h2 className="text-2xl sm:text-3xl font-bold font-display text-slate-900 tracking-tight">
                   {t('DIRECCIÓN PASTORAL', 'PASTORAL LEADERSHIP')}
                 </h2>
-                <div className="inline-flex items-center gap-2 text-[#eb1339] text-xs font-semibold uppercase tracking-widest">
+                <div className="inline-flex items-center gap-2 text-[#306692] text-xs font-bold uppercase tracking-widest">
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>{t('PASTORAS YURI ARENAS Y CECILIA CUERVO', 'PASTORS YURI ARENAS AND CECILIA CUERVO')}</span>
                 </div>
@@ -357,7 +357,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
               <div className="pt-2 flex flex-wrap gap-3">
                 <button
                   onClick={onOpenPrayerModal}
-                  className="px-5 py-2.5 bg-[#eb1339] hover:bg-[#c90f30] text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer shadow-sm"
+                  className="px-5 py-2.5 bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer shadow-sm"
                 >
                   {t('Solicitar Oración Pastoral', 'Request Pastoral Prayer')}
                 </button>
@@ -365,9 +365,9 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                   href={`https://wa.me/${CHURCH_INFO.phoneClean}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="px-5 py-2.5 bg-white hover:bg-slate-50 text-[#306692] border border-[#306692]/25 text-xs font-semibold rounded-xl transition-colors inline-flex items-center gap-1.5"
+                  className="px-5 py-2.5 bg-white hover:bg-slate-50 text-[#306692] border border-[#306692]/30 text-xs font-semibold rounded-xl transition-colors inline-flex items-center gap-1.5"
                 >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                  <MessageCircle className="w-3.5 h-3.5 text-[#306692]" />
                   <span>WhatsApp</span>
                 </a>
               </div>
@@ -444,7 +444,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                 <h2 className="text-2xl sm:text-3xl font-bold font-display text-slate-900">
                   {t('GRUPO DE PAREJAS', 'COUPLES GROUP')}
                 </h2>
-                <span className="text-xs font-bold text-[#eb1339] uppercase tracking-widest block">
+                <span className="text-xs font-bold text-[#306692] uppercase tracking-widest block">
                   {t(
                     'FORTALECIENDO MATRIMONIOS BAJO EL DISEÑO DE DIOS',
                     'STRENGTHENING MARRIAGES UNDER GOD’S DESIGN'
@@ -594,7 +594,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
 
       {/* 4. MENSAJE FINAL DE INVITACIÓN */}
       <section className="max-w-4xl mx-auto px-4 sm:px-6 text-center">
-        <div className="p-8 sm:p-10 rounded-3xl bg-[#f0f6fd] text-[#306692] border border-[#306692]/25 shadow-sm">
+        <div className="p-8 sm:p-10 rounded-3xl bg-[#f0f6fd] text-slate-900 border border-[#306692]/20 shadow-sm">
           <p className="font-display font-semibold text-lg sm:text-2xl leading-relaxed">
             {t(
               'Prepárate para iniciar un emocionante viaje hacia un servicio significativo y un compromiso más profundo con la obra de Nuestro Dios.',

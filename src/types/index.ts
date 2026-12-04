@@ -9,6 +9,7 @@ export type PageId =
   | 'ruta-de-crecimiento'
   | 'info'
   | 'sos'
+  | 'tienda'
   | 'dona';
 
 export interface MeetingSchedule {
