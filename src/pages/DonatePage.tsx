@@ -66,8 +66,12 @@ export const DonatePage: React.FC<DonatePageProps> = ({
   const wompiRedirectRef = useRef<HTMLAnchorElement>(null);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const txId = params.get('id');
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashQuery = window.location.hash.includes('?')
+      ? window.location.hash.slice(window.location.hash.indexOf('?') + 1)
+      : '';
+    const hashParams = new URLSearchParams(hashQuery);
+    const txId = searchParams.get('id') || hashParams.get('id');
     if (txId && /^[a-zA-Z0-9_-]{4,80}$/.test(txId)) {
       fetch(`/api/wompi/transaction/${encodeURIComponent(txId)}`)
         .then((res) => (res.ok ? res.json() : null))

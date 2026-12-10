@@ -31,7 +31,11 @@ function getDefaultBogotaYearMonth(): { year: number; month: number } {
 
 function getWompiConfig() {
   const publicKey = (process.env.WOMPI_PUBLIC_KEY || '').trim();
-  const integritySecret = (process.env.WOMPI_INTEGRITY_SECRET || '').trim();
+  const integritySecret = (
+    process.env.WOMPI_INTEGRITY_SECRET ||
+    process.env.WOMPI_INTEGRITY_KEY ||
+    ''
+  ).trim();
   const privateKey = (process.env.WOMPI_PRIVATE_KEY || '').trim();
   const eventsSecret = (process.env.WOMPI_EVENTS_SECRET || '').trim();
 
@@ -40,14 +44,20 @@ function getWompiConfig() {
 
   const validPublicKey = !isPlaceholder(publicKey) ? publicKey : '';
   const validIntegrity = !isPlaceholder(integritySecret) ? integritySecret : '';
+  const validPrivateKey = !isPlaceholder(privateKey) ? privateKey : '';
+  const validEventsSecret = !isPlaceholder(eventsSecret) ? eventsSecret : '';
   const isSandbox = validPublicKey.startsWith('pub_test_');
 
   return {
     configured: Boolean(validPublicKey && validIntegrity),
+    hasPublicKey: Boolean(validPublicKey),
+    hasIntegritySecret: Boolean(validIntegrity),
+    hasPrivateKey: Boolean(validPrivateKey),
+    hasEventsSecret: Boolean(validEventsSecret),
     publicKey: validPublicKey,
     integritySecret: validIntegrity,
-    privateKey: !isPlaceholder(privateKey) ? privateKey : '',
-    eventsSecret: !isPlaceholder(eventsSecret) ? eventsSecret : '',
+    privateKey: validPrivateKey,
+    eventsSecret: validEventsSecret,
     environment: validPublicKey ? (isSandbox ? 'sandbox' : 'production') : 'unconfigured',
     apiBaseUrl: isSandbox ? 'https://sandbox.wompi.co/v1' : 'https://production.wompi.co/v1',
   };
@@ -83,6 +93,10 @@ async function startServer() {
     return res.json({
       configured: cfg.configured,
       environment: cfg.environment,
+      hasPublicKey: cfg.hasPublicKey,
+      hasIntegritySecret: cfg.hasIntegritySecret,
+      hasPrivateKey: cfg.hasPrivateKey,
+      hasEventsSecret: cfg.hasEventsSecret,
     });
   });
 

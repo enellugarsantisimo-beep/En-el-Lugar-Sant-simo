@@ -16,7 +16,10 @@ import { DonatePage } from './pages/DonatePage';
 
 function AppContent() {
   const getPageFromHash = (): PageId => {
-    const hash = window.location.hash.replace(/^#\/?/, '').toLowerCase();
+    const hash = window.location.hash
+      .replace(/^#\/?/, '')
+      .split('?')[0]
+      .toLowerCase();
     switch (hash) {
       case 'grupos-de-vida':
       case 'comunidad':
