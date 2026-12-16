@@ -34,6 +34,7 @@ interface DonatePageProps {
 
 const WOMPI_PRESET_AMOUNTS = [25000, 50000, 120000, 250000];
 const WOMPI_DONATION_TYPES = ['Ofrenda', 'Diezmo', 'Misiones', 'Apoyo Social'] as const;
+const WOMPI_API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
 type DonationFrequency = 'once' | '15_days' | '1_month' | '3_months' | '6_months';
 type RecurringFrequency = Exclude<DonationFrequency, 'once'>;
@@ -179,7 +180,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
   }, [savedPlans]);
 
   useEffect(() => {
-    fetch('/api/wompi/status', { cache: 'no-store' })
+    fetch(`${WOMPI_API_BASE}/api/wompi/status`, { cache: 'no-store' })
       .then(async (res) => {
         const contentType = res.headers.get('content-type') || '';
         if (!res.ok || !contentType.includes('application/json')) {
@@ -213,7 +214,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
     const hashParams = new URLSearchParams(hashQuery);
     const txId = searchParams.get('id') || hashParams.get('id');
     if (txId && /^[a-zA-Z0-9_-]{4,80}$/.test(txId)) {
-      fetch(`/api/wompi/transaction/${encodeURIComponent(txId)}`)
+      fetch(`${WOMPI_API_BASE}/api/wompi/transaction/${encodeURIComponent(txId)}`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (data && data.id) setReturningTx(data);
@@ -227,7 +228,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
     if (frequency === 'once' || tokenInfo || !canTokenize) return;
     let cancelled = false;
     setTokenInfoLoading(true);
-    fetch('/api/wompi/tokenization-info', { cache: 'no-store' })
+    fetch(`${WOMPI_API_BASE}/api/wompi/tokenization-info`, { cache: 'no-store' })
       .then(async (res) => {
         const contentType = res.headers.get('content-type') || '';
         if (!res.ok || !contentType.includes('application/json')) return null;
@@ -280,7 +281,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
   };
 
   const fetchFreshTokenInfo = async (): Promise<TokenizationInfo> => {
-    const res = await fetch('/api/wompi/tokenization-info', { cache: 'no-store' });
+    const res = await fetch(`${WOMPI_API_BASE}/api/wompi/tokenization-info`, { cache: 'no-store' });
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
       throw new Error(
@@ -312,7 +313,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
     const maxAttempts = 30;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       await new Promise((r) => setTimeout(r, 2000));
-      const res = await fetch(`/api/wompi/nequi-token/${encodeURIComponent(tokenId)}`, {
+      const res = await fetch(`${WOMPI_API_BASE}/api/wompi/nequi-token/${encodeURIComponent(tokenId)}`, {
         cache: 'no-store',
       });
       const data = (await res.json().catch(() => ({}))) as { status?: string; error?: string };
@@ -427,7 +428,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
           .encrypt(rsaPublicKey);
 
         setTokenStepLabel(t('Generando token con Wompi...', 'Generating card token with Wompi...'));
-        const tokRes = await fetch('/api/wompi/tokenize-card', {
+        const tokRes = await fetch(`${WOMPI_API_BASE}/api/wompi/tokenize-card`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ payload: jwePayload }),
@@ -456,7 +457,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
         }
 
         setTokenStepLabel(t('Solicitando vinculación en Nequi...', 'Requesting Nequi subscription...'));
-        const nequiRes = await fetch('/api/wompi/tokenize-nequi', {
+        const nequiRes = await fetch(`${WOMPI_API_BASE}/api/wompi/tokenize-nequi`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ phoneNumber: cleanPhone }),
@@ -490,7 +491,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
         t('Registrando fuente de pago y procesando primera siembra...', 'Saving payment source and processing first donation...')
       );
 
-      const psRes = await fetch('/api/wompi/payment-sources', {
+      const psRes = await fetch(`${WOMPI_API_BASE}/api/wompi/payment-sources`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -555,7 +556,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
 
       if (newPlan.lastTxStatus === 'PENDING') {
         setTimeout(() => {
-          fetch(`/api/wompi/transaction/${encodeURIComponent(newPlan.lastTxId)}`, { cache: 'no-store' })
+          fetch(`${WOMPI_API_BASE}/api/wompi/transaction/${encodeURIComponent(newPlan.lastTxId)}`, { cache: 'no-store' })
             .then((r) => (r.ok ? r.json() : null))
             .then((txData) => {
               if (txData?.status && txData.status !== 'PENDING') {
@@ -589,7 +590,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
     setWompiError(null);
     setChargingPlanId(plan.paymentSourceId);
     try {
-      const res = await fetch('/api/wompi/charge-source', {
+      const res = await fetch(`${WOMPI_API_BASE}/api/wompi/charge-source`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -628,7 +629,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
       if ((data.transaction.status || 'PENDING') === 'PENDING') {
         const txId = data.transaction.id;
         setTimeout(() => {
-          fetch(`/api/wompi/transaction/${encodeURIComponent(txId)}`, { cache: 'no-store' })
+          fetch(`${WOMPI_API_BASE}/api/wompi/transaction/${encodeURIComponent(txId)}`, { cache: 'no-store' })
             .then((r) => (r.ok ? r.json() : null))
             .then((txData) => {
               if (txData?.status && txData.status !== 'PENDING') {
@@ -677,7 +678,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
 
     setWompiLoading(true);
     try {
-      const response = await fetch('/api/wompi/checkout', {
+      const response = await fetch(`${WOMPI_API_BASE}/api/wompi/checkout`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

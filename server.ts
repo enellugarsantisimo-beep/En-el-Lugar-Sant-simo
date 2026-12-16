@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -138,7 +139,26 @@ function sanitizeHttpsUrl(urlValue: unknown): string {
   }
 }
 
+const TRUSTED_CHURCH_ORIGINS = new Set([
+  'https://nuevapagweb.enellugarsantisimo.com',
+  'https://enellugarsantisimo.com',
+  'https://www.enellugarsantisimo.com',
+]);
+
+function getAllowedCorsOrigin(originHeader: string | undefined): string | null {
+  if (!originHeader) return null;
+  const cleanOrigin = originHeader.trim();
+  if (TRUSTED_CHURCH_ORIGINS.has(cleanOrigin)) return cleanOrigin;
+  const extraOrigin = (process.env.ALLOWED_CORS_ORIGIN || '').trim();
+  if (extraOrigin && cleanOrigin === extraOrigin) return cleanOrigin;
+  return null;
+}
+
 function buildSafeRedirectUrl(req: express.Request): string {
+  const matchedOrigin = getAllowedCorsOrigin(req.get('origin'));
+  if (matchedOrigin) {
+    return `${matchedOrigin}/#/dona`;
+  }
   const configuredAppUrl = (process.env.APP_URL || '').trim();
   if (configuredAppUrl && !configuredAppUrl.startsWith('MY_')) {
     try {
@@ -230,6 +250,20 @@ async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
   app.use(express.json({ limit: '100kb' }));
+
+  app.use('/api', (req, res, next) => {
+    const allowedOrigin = getAllowedCorsOrigin(req.get('origin'));
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+      }
+    }
+    return next();
+  });
 
   app.get('/api/wompi/status', (_req, res) => {
     const cfg = getWompiConfig();
