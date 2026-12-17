@@ -984,7 +984,10 @@ async function startServer() {
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const shouldServeBuiltDist =
+    process.env.NODE_ENV === 'production' || path.basename(__filename) === 'server.js';
+
+  if (!shouldServeBuiltDist) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
