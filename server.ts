@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mysql, { type Pool, type ResultSetHeader, type RowDataPacket } from 'mysql2/promise';
+import nodemailer, { type Transporter } from 'nodemailer';
 import { parseIcsForMonth } from './src/utils/icsCalendar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -135,6 +136,385 @@ function toMysqlUtcDateTime(dateInput: Date | string): string {
   return d.toISOString().slice(0, 19).replace('T', ' ');
 }
 
+function getBogotaDateParts(date = new Date()): { year: number; month: number; day: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Bogota',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  return {
+    year: Number(map.year) || date.getUTCFullYear(),
+    month: Number(map.month) || date.getUTCMonth() + 1,
+    day: Number(map.day) || date.getUTCDate(),
+  };
+}
+
+// Colombia (America/Bogota) is fixed UTC-5 with no DST
+function bogotaDateToMysqlUtc(year: number, month: number, day: number, hourBogota = 9): string {
+  const utcDate = new Date(Date.UTC(year, month - 1, day, hourBogota + 5, 0, 0));
+  return toMysqlUtcDateTime(utcDate);
+}
+
+interface CycleInfo {
+  periodKey: string;
+  windowStartDay: number;
+  windowEndDay: number;
+  bogotaDay: number;
+  bogotaYear: number;
+  bogotaMonth: number;
+  inWindow: boolean;
+  labelEs: string;
+}
+
+function getCycleInfo(frequency: string, now = new Date()): CycleInfo {
+  const { year, month, day } = getBogotaDateParts(now);
+  const mm = String(month).padStart(2, '0');
+
+  if (frequency === '15_days') {
+    if (day <= 15) {
+      return {
+        periodKey: `${year}-${mm}-Q1`,
+        windowStartDay: 10,
+        windowEndDay: 15,
+        bogotaDay: day,
+        bogotaYear: year,
+        bogotaMonth: month,
+        inWindow: day >= 10 && day <= 15,
+        labelEs: `Quincena 1 (1–14, ventana 10–15) · ${mm}/${year}`,
+      };
+    }
+    return {
+      periodKey: `${year}-${mm}-Q2`,
+      windowStartDay: 20,
+      windowEndDay: 25,
+      bogotaDay: day,
+      bogotaYear: year,
+      bogotaMonth: month,
+      inWindow: day >= 20 && day <= 25,
+      labelEs: `Quincena 2 (15–31, ventana 20–25) · ${mm}/${year}`,
+    };
+  }
+
+  const suffix = frequency === '3_months' ? '3M' : frequency === '6_months' ? '6M' : 'M';
+  return {
+    periodKey: `${year}-${mm}-${suffix}`,
+    windowStartDay: 20,
+    windowEndDay: 25,
+    bogotaDay: day,
+    bogotaYear: year,
+    bogotaMonth: month,
+    inWindow: day >= 20 && day <= 25,
+    labelEs: `Ciclo ${suffix} (ventana 20–25) · ${mm}/${year}`,
+  };
+}
+
+function addMonthsYearMonth(year: number, month: number, monthsToAdd: number): { year: number; month: number } {
+  const total = year * 12 + (month - 1) + monthsToAdd;
+  return {
+    year: Math.floor(total / 12),
+    month: (total % 12) + 1,
+  };
+}
+
+function getNextCycleStartMysqlUtc(frequency: string, now = new Date()): string {
+  const { year, month, day } = getBogotaDateParts(now);
+
+  if (frequency === '15_days') {
+    if (day <= 15) {
+      return bogotaDateToMysqlUtc(year, month, 20, 9);
+    }
+    const next = addMonthsYearMonth(year, month, 1);
+    return bogotaDateToMysqlUtc(next.year, next.month, 10, 9);
+  }
+
+  const monthsToAdd = frequency === '3_months' ? 3 : frequency === '6_months' ? 6 : 1;
+  const next = addMonthsYearMonth(year, month, monthsToAdd);
+  return bogotaDateToMysqlUtc(next.year, next.month, 20, 9);
+}
+
+function getNextRetryMysqlUtc(now = new Date()): string {
+  const next = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  const { year, month, day } = getBogotaDateParts(next);
+  return bogotaDateToMysqlUtc(year, month, day, 9);
+}
+
+type FailureCategory =
+  | 'EXPIRED_OR_INVALID'
+  | 'INSUFFICIENT_FUNDS'
+  | 'TEMPORARY_DECLINE'
+  | 'NETWORK_ERROR';
+
+function classifyWompiFailure(rawMessage: string, isNetworkError = false): FailureCategory {
+  if (isNetworkError) return 'NETWORK_ERROR';
+  const msg = rawMessage.toLowerCase();
+
+  const nonRecoverablePatterns = [
+    'expired',
+    'vencid',
+    'expirad',
+    'invalid card',
+    'invalid_card',
+    'tarjeta inválida',
+    'tarjeta invalida',
+    'invalid_payment_source',
+    'payment_source_not_found',
+    'token_invalid',
+    'token inválido',
+    'token invalido',
+    'stolen',
+    'robada',
+    'lost',
+    'perdida',
+    'fraud',
+    'fraude',
+    'pick_up',
+    'pickup',
+    'account closed',
+    'cuenta cerrada',
+    'card_closed',
+    'closed',
+    'cerrada',
+    'not_permitted',
+    'restricted',
+    'restringid',
+    'blocked',
+    'bloquead',
+    'do_not_honor',
+    'no encontrada',
+    'not found',
+  ];
+  if (nonRecoverablePatterns.some((kw) => msg.includes(kw))) {
+    return 'EXPIRED_OR_INVALID';
+  }
+
+  const insufficientPatterns = [
+    'insufficient',
+    'fondos insuficientes',
+    'saldo',
+    'cupo',
+    'exceeds',
+    'excede',
+    'limit',
+    'límite',
+    'limite',
+  ];
+  if (insufficientPatterns.some((kw) => msg.includes(kw))) {
+    return 'INSUFFICIENT_FUNDS';
+  }
+
+  return 'TEMPORARY_DECLINE';
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getSmtpConfig() {
+  const host = (process.env.SMTP_HOST || '').trim();
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = process.env.SMTP_PASS || '';
+  const portRaw = Number(process.env.SMTP_PORT || '465');
+  const port = Number.isInteger(portRaw) && portRaw > 0 && portRaw <= 65535 ? portRaw : 465;
+  const secureEnv = (process.env.SMTP_SECURE || '').trim().toLowerCase();
+  const secure = secureEnv ? secureEnv === 'true' : port === 465;
+  const from = (process.env.SMTP_FROM || user || '').trim();
+  const adminEmail = (process.env.ADMIN_NOTIFY_EMAIL || '').trim();
+
+  const configured =
+    !isPlaceholderEnvValue(host) &&
+    !isPlaceholderEnvValue(user) &&
+    !isPlaceholderEnvValue(pass) &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(from.includes('<') ? (from.match(/<([^>]+)>/)?.[1] || '') : from);
+
+  return {
+    configured,
+    host,
+    port,
+    secure,
+    user,
+    pass,
+    from,
+    adminEmail: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail) ? adminEmail : '',
+  };
+}
+
+let smtpTransporter: Transporter | null = null;
+function getSmtpTransporter(): Transporter | null {
+  const smtp = getSmtpConfig();
+  if (!smtp.configured) return null;
+  if (!smtpTransporter) {
+    smtpTransporter = nodemailer.createTransport({
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.secure,
+      auth: {
+        user: smtp.user,
+        pass: smtp.pass,
+      },
+      connectionTimeout: 8000,
+      socketTimeout: 10000,
+    });
+  }
+  return smtpTransporter;
+}
+
+function getDonatePagePublicUrl(): string {
+  const fallback = 'https://nuevapagweb.enellugarsantisimo.com/#/dona';
+  const configured = (process.env.APP_URL || '').trim();
+  if (!configured || configured.startsWith('MY_')) return fallback;
+  try {
+    const parsed = new URL(configured);
+    return parsed.protocol === 'https:' ? `${parsed.origin}/#/dona` : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function formatCOPPlain(amount: number): string {
+  return new Intl.NumberFormat('es-CO', {
+    style: 'currency',
+    currency: 'COP',
+    maximumFractionDigits: 0,
+  }).format(amount);
+}
+
+async function recordAndSendNotification(params: {
+  pool: Pool;
+  subscriptionId: number;
+  periodKey: string;
+  recipientEmail: string;
+  recipientName: string;
+  maskedLabel: string;
+  amountCOP: number;
+  donationType: string;
+  notificationType: 'PAYMENT_RETRYING' | 'UPDATE_REQUIRED' | 'PAYMENT_RECOVERED' | 'PAUSED_AFTER_GRACE';
+  reasonEs: string;
+}): Promise<'SENT' | 'PENDING_SMTP' | 'FAILED' | 'DUPLICATE'> {
+  const {
+    pool,
+    subscriptionId,
+    periodKey,
+    recipientEmail,
+    recipientName,
+    maskedLabel,
+    amountCOP,
+    donationType,
+    notificationType,
+    reasonEs,
+  } = params;
+
+  const donateUrl = getDonatePagePublicUrl();
+  const formattedAmount = formatCOPPlain(amountCOP);
+
+  let subject = '';
+  let headline = '';
+  let bodyText = '';
+
+  if (notificationType === 'UPDATE_REQUIRED') {
+    subject = 'Actualiza tu método de pago · Iglesia En el Lugar Santísimo';
+    headline = 'Necesitamos que actualices tu método de pago';
+    bodyText =
+      `Hola ${recipientName},\n\n` +
+      `Intentamos procesar tu siembra recurrente de ${donationType} por ${formattedAmount} (${maskedLabel}), ` +
+      `pero no fue posible debitarla (${reasonEs}).\n\n` +
+      `Para continuar apoyando sin interrupciones, por favor actualiza tu tarjeta o cuenta Nequi durante los próximos 15 días en:\n${donateUrl}\n\n` +
+      `No realizaremos cobros duplicados.\n\nDios te bendiga,\nIglesia En el Lugar Santísimo`;
+  } else if (notificationType === 'PAYMENT_RECOVERED') {
+    subject = 'Tu donación recurrente fue procesada · Iglesia En el Lugar Santísimo';
+    headline = '¡Tu siembra recurrente quedó al día!';
+    bodyText =
+      `Hola ${recipientName},\n\n` +
+      `Confirmamos que tu siembra de ${donationType} por ${formattedAmount} (${maskedLabel}) fue procesada correctamente.\n\n` +
+      `Gracias por tu generosidad.\n\nDios te bendiga,\nIglesia En el Lugar Santísimo`;
+  } else if (notificationType === 'PAUSED_AFTER_GRACE') {
+    subject = 'Tu donación recurrente fue pausada · Iglesia En el Lugar Santísimo';
+    headline = 'Pausamos temporalmente tu donación recurrente';
+    bodyText =
+      `Hola ${recipientName},\n\n` +
+      `Pasaron 15 días sin poder actualizar tu método de pago (${maskedLabel}) para tu aporte de ${donationType} (${formattedAmount}). ` +
+      `Por tu tranquilidad, pausamos los intentos automáticos.\n\n` +
+      `Cuando desees reactivarla, puedes registrar un nuevo método en:\n${donateUrl}\n\nDios te bendiga,\nIglesia En el Lugar Santísimo`;
+  } else {
+    subject = 'Seguimos intentando tu donación recurrente · En el Lugar Santísimo';
+    headline = 'No pudimos completar tu cobro hoy';
+    bodyText =
+      `Hola ${recipientName},\n\n` +
+      `Hoy intentamos procesar tu siembra de ${donationType} por ${formattedAmount} (${maskedLabel}), pero fue rechazada temporalmente (${reasonEs}). ` +
+      `Volveremos a intentarlo automáticamente en los próximos días sin cobrarte más de lo programado.\n\n` +
+      `Si deseas actualizar tu método ahora:\n${donateUrl}\n\nIglesia En el Lugar Santísimo`;
+  }
+
+  const [insertRes] = await pool.execute<ResultSetHeader>(
+    `INSERT IGNORE INTO wompi_notifications
+      (subscription_id, period_key, recipient_email, notification_type, subject, body_text, delivery_status)
+     VALUES (?, ?, ?, ?, ?, ?, 'PENDING_SMTP')`,
+    [subscriptionId, periodKey, recipientEmail, notificationType, subject.slice(0, 200), bodyText]
+  );
+
+  if (insertRes.affectedRows === 0) {
+    return 'DUPLICATE';
+  }
+
+  const notificationId = insertRes.insertId;
+  const smtp = getSmtpConfig();
+  const transporter = getSmtpTransporter();
+  if (!smtp.configured || !transporter) {
+    return 'PENDING_SMTP';
+  }
+
+  try {
+    const safeHtml =
+      `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#1e293b;line-height:1.5;">` +
+      `<div style="background:#306692;color:#ffffff;padding:20px 24px;border-radius:12px 12px 0 0;">` +
+      `<h2 style="margin:0;font-size:18px;">${escapeHtml(headline)}</h2>` +
+      `</div>` +
+      `<div style="border:1px solid #e2e8f0;border-top:none;padding:24px;border-radius:0 0 12px 12px;">` +
+      `<p>Hola <strong>${escapeHtml(recipientName)}</strong>,</p>` +
+      `<p>${escapeHtml(bodyText.split('\n\n')[1] || '')}</p>` +
+      `<p style="margin:20px 0;"><a href="${escapeHtml(donateUrl)}" style="display:inline-block;background:#306692;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:bold;">Actualizar método de pago</a></p>` +
+      `<p style="font-size:12px;color:#64748b;">Iglesia En el Lugar Santísimo · Pagos seguros con Wompi Colombia</p>` +
+      `</div></div>`;
+
+    await transporter.sendMail({
+      from: smtp.from,
+      to: recipientEmail,
+      cc: notificationType === 'UPDATE_REQUIRED' && smtp.adminEmail ? smtp.adminEmail : undefined,
+      subject,
+      text: bodyText,
+      html: safeHtml,
+    });
+
+    await pool.execute(
+      `UPDATE wompi_notifications SET delivery_status = 'SENT', sent_at = UTC_TIMESTAMP() WHERE id = ?`,
+      [notificationId]
+    );
+    await pool.execute(
+      `UPDATE wompi_subscriptions
+       SET last_notified_at = UTC_TIMESTAMP(), last_notified_period_key = ?
+       WHERE id = ?`,
+      [periodKey, subscriptionId]
+    );
+    return 'SENT';
+  } catch (mailErr) {
+    const errText = mailErr instanceof Error ? mailErr.message : 'SMTP error';
+    await pool.execute(
+      `UPDATE wompi_notifications SET delivery_status = 'FAILED', delivery_error = ? WHERE id = ?`,
+      [errText.slice(0, 240), notificationId]
+    );
+    return 'FAILED';
+  }
+}
+
 function isPlaceholderEnvValue(val: string): boolean {
   return !val || val.startsWith('MY_') || val === 'undefined' || val === 'null';
 }
@@ -235,7 +615,7 @@ async function getReadyDbPool(): Promise<Pool | null> {
           amount_cop INT UNSIGNED NOT NULL,
           frequency ENUM('15_days', '1_month', '3_months', '6_months') NOT NULL,
           installments TINYINT UNSIGNED NOT NULL DEFAULT 1,
-          status ENUM('ACTIVE', 'PAUSED', 'CANCELLED') NOT NULL DEFAULT 'ACTIVE',
+          status ENUM('ACTIVE', 'RETRYING', 'NEEDS_UPDATE', 'PAUSED', 'CANCELLED') NOT NULL DEFAULT 'ACTIVE',
           environment ENUM('sandbox', 'production') NOT NULL,
           next_charge_at DATETIME NOT NULL,
           last_charged_at DATETIME NULL,
@@ -243,6 +623,13 @@ async function getReadyDbPool(): Promise<Pool | null> {
           last_tx_status VARCHAR(40) NULL,
           last_tx_reference VARCHAR(120) NULL,
           failed_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+          failure_category VARCHAR(40) NULL,
+          last_paid_period_key VARCHAR(32) NULL,
+          current_cycle_key VARCHAR(32) NULL,
+          first_failed_at DATETIME NULL,
+          retry_deadline_at DATETIME NULL,
+          last_notified_at DATETIME NULL,
+          last_notified_period_key VARCHAR(32) NULL,
           last_error VARCHAR(255) NULL,
           processing_until DATETIME NULL,
           created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -263,15 +650,80 @@ async function getReadyDbPool(): Promise<Pool | null> {
           status VARCHAR(40) NOT NULL,
           status_message VARCHAR(255) NULL,
           trigger_source ENUM('INITIAL', 'AUTO_CRON', 'MANUAL') NOT NULL,
+          period_key VARCHAR(32) NULL,
+          failure_category VARCHAR(40) NULL,
           created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           UNIQUE KEY uniq_tx_id (tx_id),
           UNIQUE KEY uniq_reference (reference),
           KEY idx_subscription_id (subscription_id),
+          KEY idx_sub_period (subscription_id, period_key),
           CONSTRAINT fk_wompi_charge_sub FOREIGN KEY (subscription_id)
             REFERENCES wompi_subscriptions(id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
+      await dbPool!.query(`
+        CREATE TABLE IF NOT EXISTS wompi_notifications (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          subscription_id BIGINT UNSIGNED NOT NULL,
+          period_key VARCHAR(32) NOT NULL,
+          recipient_email VARCHAR(160) NOT NULL,
+          notification_type ENUM('PAYMENT_RETRYING', 'UPDATE_REQUIRED', 'PAYMENT_RECOVERED', 'PAUSED_AFTER_GRACE') NOT NULL,
+          subject VARCHAR(200) NOT NULL,
+          body_text TEXT NOT NULL,
+          delivery_status ENUM('SENT', 'PENDING_SMTP', 'FAILED') NOT NULL DEFAULT 'PENDING_SMTP',
+          delivery_error VARCHAR(255) NULL,
+          sent_at DATETIME NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uniq_sub_period_type (subscription_id, period_key, notification_type),
+          KEY idx_delivery_status (delivery_status),
+          CONSTRAINT fk_wompi_notif_sub FOREIGN KEY (subscription_id)
+            REFERENCES wompi_subscriptions(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+
+      // Idempotent upgrades for existing tables created before billing-window evaluation
+      const [subCols] = await dbPool!.execute<RowDataPacket[]>(
+        `SELECT COLUMN_NAME, COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'wompi_subscriptions'`
+      );
+      const existingSubCols = new Map<string, string>(
+        subCols.map((r) => [String(r.COLUMN_NAME), String(r.COLUMN_TYPE)])
+      );
+      const statusType = existingSubCols.get('status') || '';
+      if (!statusType.includes('RETRYING') || !statusType.includes('NEEDS_UPDATE')) {
+        await dbPool!.query(
+          `ALTER TABLE wompi_subscriptions
+           MODIFY COLUMN status ENUM('ACTIVE', 'RETRYING', 'NEEDS_UPDATE', 'PAUSED', 'CANCELLED') NOT NULL DEFAULT 'ACTIVE'`
+        );
+      }
+      const missingSubColumns: Array<[string, string]> = [
+        ['failure_category', 'VARCHAR(40) NULL'],
+        ['last_paid_period_key', 'VARCHAR(32) NULL'],
+        ['current_cycle_key', 'VARCHAR(32) NULL'],
+        ['first_failed_at', 'DATETIME NULL'],
+        ['retry_deadline_at', 'DATETIME NULL'],
+        ['last_notified_at', 'DATETIME NULL'],
+        ['last_notified_period_key', 'VARCHAR(32) NULL'],
+      ];
+      for (const [colName, colDef] of missingSubColumns) {
+        if (!existingSubCols.has(colName)) {
+          await dbPool!.query(`ALTER TABLE wompi_subscriptions ADD COLUMN ${colName} ${colDef}`);
+        }
+      }
+
+      const [chgCols] = await dbPool!.execute<RowDataPacket[]>(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'wompi_subscription_charges'`
+      );
+      const existingChgCols = new Set(chgCols.map((r) => String(r.COLUMN_NAME)));
+      if (!existingChgCols.has('period_key')) {
+        await dbPool!.query(`ALTER TABLE wompi_subscription_charges ADD COLUMN period_key VARCHAR(32) NULL`);
+        await dbPool!.query(`ALTER TABLE wompi_subscription_charges ADD KEY idx_sub_period (subscription_id, period_key)`);
+      }
+      if (!existingChgCols.has('failure_category')) {
+        await dbPool!.query(`ALTER TABLE wompi_subscription_charges ADD COLUMN failure_category VARCHAR(40) NULL`);
+      }
     })().catch((err) => {
       dbSchemaPromise = null;
       throw err;
@@ -293,7 +745,7 @@ interface SubscriptionRow extends RowDataPacket {
   amount_cop: number;
   frequency: string;
   installments: number;
-  status: 'ACTIVE' | 'PAUSED' | 'CANCELLED';
+  status: 'ACTIVE' | 'RETRYING' | 'NEEDS_UPDATE' | 'PAUSED' | 'CANCELLED';
   environment: 'sandbox' | 'production';
   next_charge_at: Date | string;
   last_charged_at: Date | string | null;
@@ -301,6 +753,12 @@ interface SubscriptionRow extends RowDataPacket {
   last_tx_status: string | null;
   last_tx_reference: string | null;
   failed_attempts: number;
+  failure_category: string | null;
+  last_paid_period_key: string | null;
+  current_cycle_key: string | null;
+  first_failed_at: Date | string | null;
+  retry_deadline_at: Date | string | null;
+  last_notified_at: Date | string | null;
   last_error: string | null;
   created_at: Date | string;
 }
@@ -825,16 +1283,27 @@ async function startServer() {
         try {
           const pool = await getReadyDbPool();
           if (pool && (cfg.environment === 'sandbox' || cfg.environment === 'production')) {
-            const initialDbStatus =
-              txStatus === 'DECLINED' || txStatus === 'ERROR' ? 'PAUSED' : 'ACTIVE';
-            const nextChargeMysql = toMysqlUtcDateTime(nextChargeAt);
+            const initialCycle = getCycleInfo(cleanFrequency);
+            const isHardFail = txStatus === 'DECLINED' || txStatus === 'ERROR';
+            const failureCat = isHardFail ? classifyWompiFailure(txStatusMessage || txStatus) : null;
+            const initialDbStatus = isHardFail
+              ? failureCat === 'EXPIRED_OR_INVALID'
+                ? 'NEEDS_UPDATE'
+                : 'RETRYING'
+              : 'ACTIVE';
+            const nextChargeMysql = isHardFail
+              ? getNextRetryMysqlUtc()
+              : getNextCycleStartMysqlUtc(cleanFrequency);
+            const lastPaidKey = isHardFail ? null : initialCycle.periodKey;
+
             const [upsertRes] = await pool.execute<ResultSetHeader>(
               `INSERT INTO wompi_subscriptions
                 (payment_source_id, source_type, masked_label, customer_name, customer_email,
                  donation_type, amount_cop, frequency, installments, status, environment,
                  next_charge_at, last_charged_at, last_tx_id, last_tx_status, last_tx_reference,
-                 failed_attempts, last_error)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), ?, ?, ?, ?, ?)
+                 failed_attempts, failure_category, last_paid_period_key, current_cycle_key,
+                 first_failed_at, retry_deadline_at, last_error)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON DUPLICATE KEY UPDATE
                  masked_label = VALUES(masked_label),
                  customer_name = VALUES(customer_name),
@@ -850,6 +1319,11 @@ async function startServer() {
                  last_tx_status = VALUES(last_tx_status),
                  last_tx_reference = VALUES(last_tx_reference),
                  failed_attempts = VALUES(failed_attempts),
+                 failure_category = VALUES(failure_category),
+                 last_paid_period_key = VALUES(last_paid_period_key),
+                 current_cycle_key = VALUES(current_cycle_key),
+                 first_failed_at = VALUES(first_failed_at),
+                 retry_deadline_at = VALUES(retry_deadline_at),
                  last_error = VALUES(last_error),
                  processing_until = NULL`,
               [
@@ -868,8 +1342,15 @@ async function startServer() {
                 txId,
                 txStatus,
                 txReference,
-                initialDbStatus === 'PAUSED' ? 1 : 0,
-                initialDbStatus === 'PAUSED' ? txStatusMessage.slice(0, 240) || txStatus : null,
+                isHardFail ? 1 : 0,
+                failureCat,
+                lastPaidKey,
+                initialCycle.periodKey,
+                isHardFail ? toMysqlUtcDateTime(new Date()) : null,
+                initialDbStatus === 'NEEDS_UPDATE'
+                  ? toMysqlUtcDateTime(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000))
+                  : null,
+                isHardFail ? txStatusMessage.slice(0, 240) || txStatus : null,
               ]
             );
 
@@ -885,12 +1366,36 @@ async function startServer() {
             if (subId > 0) {
               await pool.execute(
                 `INSERT INTO wompi_subscription_charges
-                  (subscription_id, tx_id, reference, amount_in_cents, currency, status, status_message, trigger_source)
-                 VALUES (?, ?, ?, ?, 'COP', ?, ?, 'INITIAL')
-                 ON DUPLICATE KEY UPDATE status = VALUES(status), status_message = VALUES(status_message)`,
-                [subId, txId, txReference, txAmountInCents, txStatus, txStatusMessage.slice(0, 240) || null]
+                  (subscription_id, tx_id, reference, amount_in_cents, currency, status, status_message, trigger_source, period_key, failure_category)
+                 VALUES (?, ?, ?, ?, 'COP', ?, ?, 'INITIAL', ?, ?)
+                 ON DUPLICATE KEY UPDATE status = VALUES(status), status_message = VALUES(status_message), failure_category = VALUES(failure_category)`,
+                [
+                  subId,
+                  txId,
+                  txReference,
+                  txAmountInCents,
+                  txStatus,
+                  txStatusMessage.slice(0, 240) || null,
+                  initialCycle.periodKey,
+                  failureCat,
+                ]
               );
               autoBillingSaved = true;
+
+              if (initialDbStatus === 'NEEDS_UPDATE') {
+                await recordAndSendNotification({
+                  pool,
+                  subscriptionId: subId,
+                  periodKey: initialCycle.periodKey,
+                  recipientEmail: cleanEmail.toLowerCase(),
+                  recipientName: cleanName,
+                  maskedLabel: cleanMaskedLabel,
+                  amountCOP: parsedAmount,
+                  donationType: cleanDonationType,
+                  notificationType: 'UPDATE_REQUIRED',
+                  reasonEs: txStatusMessage || 'Tarjeta vencida o inválida',
+                }).catch(() => {});
+              }
             }
           }
         } catch (dbErr) {
@@ -1025,30 +1530,44 @@ async function startServer() {
             );
             const subId = rows[0]?.id;
             if (subId) {
+              const cycle = getCycleInfo(cleanFrequency);
               const isHardFailure = txStatus === 'DECLINED' || txStatus === 'ERROR';
+              const failureCat = isHardFailure ? classifyWompiFailure(txStatusMessage || txStatus) : null;
               await pool.execute(
                 `INSERT INTO wompi_subscription_charges
-                  (subscription_id, tx_id, reference, amount_in_cents, currency, status, status_message, trigger_source)
-                 VALUES (?, ?, ?, ?, 'COP', ?, ?, 'MANUAL')
-                 ON DUPLICATE KEY UPDATE status = VALUES(status), status_message = VALUES(status_message)`,
-                [subId, txId, txReference, txAmountInCents, txStatus, txStatusMessage.slice(0, 240) || null]
+                  (subscription_id, tx_id, reference, amount_in_cents, currency, status, status_message, trigger_source, period_key, failure_category)
+                 VALUES (?, ?, ?, ?, 'COP', ?, ?, 'MANUAL', ?, ?)
+                 ON DUPLICATE KEY UPDATE status = VALUES(status), status_message = VALUES(status_message), failure_category = VALUES(failure_category)`,
+                [subId, txId, txReference, txAmountInCents, txStatus, txStatusMessage.slice(0, 240) || null, cycle.periodKey, failureCat]
               );
               if (!isHardFailure) {
                 await pool.execute(
                   `UPDATE wompi_subscriptions
-                   SET next_charge_at = ?, last_charged_at = UTC_TIMESTAMP(),
+                   SET status = 'ACTIVE',
+                       next_charge_at = ?, last_charged_at = UTC_TIMESTAMP(),
                        last_tx_id = ?, last_tx_status = ?, last_tx_reference = ?,
-                       failed_attempts = 0, last_error = NULL, processing_until = NULL
+                       last_paid_period_key = ?, current_cycle_key = ?,
+                       failed_attempts = 0, failure_category = NULL,
+                       first_failed_at = NULL, retry_deadline_at = NULL,
+                       last_error = NULL, processing_until = NULL
                    WHERE id = ?`,
-                  [toMysqlUtcDateTime(nextChargeAt), txId, txStatus, txReference, subId]
+                  [
+                    getNextCycleStartMysqlUtc(cleanFrequency),
+                    txId,
+                    txStatus,
+                    txReference,
+                    cycle.periodKey,
+                    cycle.periodKey,
+                    subId,
+                  ]
                 );
               } else {
                 await pool.execute(
                   `UPDATE wompi_subscriptions
                    SET last_tx_id = ?, last_tx_status = ?, last_tx_reference = ?,
-                       last_error = ?, processing_until = NULL
+                       failure_category = ?, last_error = ?, processing_until = NULL
                    WHERE id = ?`,
-                  [txId, txStatus, txReference, txStatusMessage.slice(0, 240) || txStatus, subId]
+                  [txId, txStatus, txReference, failureCat, txStatusMessage.slice(0, 240) || txStatus, subId]
                 );
               }
             }
@@ -1169,7 +1688,9 @@ async function startServer() {
       const [rows] = await pool.execute<SubscriptionRow[]>(
         `SELECT id, payment_source_id, source_type, masked_label, customer_name, customer_email,
                 donation_type, amount_cop, frequency, status, environment, next_charge_at,
-                last_charged_at, last_tx_id, last_tx_status, failed_attempts, last_error, created_at
+                last_charged_at, last_tx_id, last_tx_status, failed_attempts, failure_category,
+                last_paid_period_key, current_cycle_key, retry_deadline_at, last_notified_at,
+                last_error, created_at
          FROM wompi_subscriptions
          ORDER BY created_at DESC
          LIMIT 200`
@@ -1178,6 +1699,59 @@ async function startServer() {
     } catch (dbErr) {
       console.error('Failed to list Wompi subscriptions:', dbErr instanceof Error ? dbErr.message : dbErr);
       return res.status(500).json({ error: 'Error consultando suscripciones.' });
+    }
+  });
+
+  app.get('/api/wompi/subscriptions/report', async (req, res) => {
+    if (!getCronSecret()) {
+      return res.status(503).json({ error: 'CRON_SECRET no configurado en el servidor.' });
+    }
+    if (!verifyCronSecret(req)) {
+      return res.status(401).json({ error: 'No autorizado.' });
+    }
+    if (!getDbConfig()) {
+      return res.status(503).json({ error: 'Base de datos MySQL no configurada en el servidor.' });
+    }
+
+    try {
+      const pool = await getReadyDbPool();
+      if (!pool) return res.status(503).json({ error: 'Base de datos no disponible.' });
+
+      const [statusCounts] = await pool.execute<RowDataPacket[]>(
+        `SELECT status, COUNT(*) AS total FROM wompi_subscriptions GROUP BY status`
+      );
+      const [needsAction] = await pool.execute<SubscriptionRow[]>(
+        `SELECT id, payment_source_id, masked_label, customer_name, customer_email,
+                donation_type, amount_cop, frequency, status, failure_category,
+                failed_attempts, retry_deadline_at, last_notified_at, last_error
+         FROM wompi_subscriptions
+         WHERE status IN ('RETRYING', 'NEEDS_UPDATE', 'PAUSED')
+         ORDER BY updated_at DESC
+         LIMIT 100`
+      );
+      const [notifications] = await pool.execute<RowDataPacket[]>(
+        `SELECT id, subscription_id, period_key, recipient_email, notification_type,
+                delivery_status, sent_at, created_at
+         FROM wompi_notifications
+         ORDER BY created_at DESC
+         LIMIT 100`
+      );
+      const byStatus: Record<string, number> = {};
+      for (const row of statusCounts) {
+        byStatus[String(row.status)] = Number(row.total || 0);
+      }
+
+      return res.json({
+        smtpConfigured: getSmtpConfig().configured,
+        bogotaCycleQuincenal: getCycleInfo('15_days'),
+        bogotaCycleMensual: getCycleInfo('1_month'),
+        byStatus,
+        needsAction,
+        recentNotifications: notifications,
+      });
+    } catch (dbErr) {
+      console.error('Failed to build subscription report:', dbErr instanceof Error ? dbErr.message : dbErr);
+      return res.status(500).json({ error: 'Error generando el reporte de suscripciones.' });
     }
   });
 
@@ -1207,11 +1781,51 @@ async function startServer() {
         return res.status(503).json({ error: 'Base de datos no disponible.' });
       }
 
+      // Phase 1: Pause subscriptions whose 15-day update grace window expired
+      const [graceExpired] = await pool.execute<SubscriptionRow[]>(
+        `SELECT id, payment_source_id, masked_label, customer_name, customer_email,
+                donation_type, amount_cop, frequency, current_cycle_key
+         FROM wompi_subscriptions
+         WHERE status = 'NEEDS_UPDATE'
+           AND environment = ?
+           AND retry_deadline_at IS NOT NULL
+           AND retry_deadline_at <= UTC_TIMESTAMP()
+         LIMIT 50`,
+        [cfg.environment]
+      );
+      let pausedAfterGrace = 0;
+      for (const expiredSub of graceExpired) {
+        const [pauseRes] = await pool.execute<ResultSetHeader>(
+          `UPDATE wompi_subscriptions
+           SET status = 'PAUSED', processing_until = NULL
+           WHERE id = ? AND status = 'NEEDS_UPDATE'`,
+          [expiredSub.id]
+        );
+        if (pauseRes.affectedRows === 1) {
+          pausedAfterGrace++;
+          const periodKey = expiredSub.current_cycle_key || getCycleInfo(expiredSub.frequency).periodKey;
+          await recordAndSendNotification({
+            pool,
+            subscriptionId: expiredSub.id,
+            periodKey,
+            recipientEmail: expiredSub.customer_email,
+            recipientName: expiredSub.customer_name,
+            maskedLabel: expiredSub.masked_label,
+            amountCOP: Number(expiredSub.amount_cop),
+            donationType: expiredSub.donation_type,
+            notificationType: 'PAUSED_AFTER_GRACE',
+            reasonEs: 'No se actualizó el método de pago durante los 15 días de gracia',
+          }).catch(() => {});
+        }
+      }
+
+      // Phase 2: Evaluate ACTIVE and RETRYING subscriptions due now
       const [candidates] = await pool.execute<SubscriptionRow[]>(
         `SELECT id, payment_source_id, source_type, masked_label, customer_name, customer_email,
-                donation_type, amount_cop, frequency, installments, status, environment, failed_attempts
+                donation_type, amount_cop, frequency, installments, status, environment,
+                failed_attempts, last_paid_period_key, current_cycle_key, first_failed_at
          FROM wompi_subscriptions
-         WHERE status = 'ACTIVE'
+         WHERE status IN ('ACTIVE', 'RETRYING')
            AND environment = ?
            AND next_charge_at <= UTC_TIMESTAMP()
            AND (processing_until IS NULL OR processing_until < UTC_TIMESTAMP())
@@ -1222,30 +1836,78 @@ async function startServer() {
 
       let processed = 0;
       let approvedOrPending = 0;
-      let failedOrPaused = 0;
+      let skippedAlreadyPaid = 0;
+      let retrying = 0;
+      let needsUpdate = 0;
+      let notificationsSent = 0;
+      let notificationsPendingSmtp = 0;
       const results: Array<{
         paymentSourceId: string;
-        outcome: 'charged' | 'failed' | 'paused' | 'skipped';
+        periodKey: string;
+        outcome: 'charged' | 'retrying' | 'needs_update' | 'skipped_paid' | 'skipped_locked';
         txStatus?: string;
+        failureCategory?: string;
       }> = [];
 
       for (const sub of candidates) {
+        const cycle = getCycleInfo(sub.frequency);
+
         // Atomic row lock so overlapping cron triggers can never double-charge the same donor
         const [lockRes] = await pool.execute<ResultSetHeader>(
           `UPDATE wompi_subscriptions
            SET processing_until = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 10 MINUTE)
            WHERE id = ?
-             AND status = 'ACTIVE'
+             AND status IN ('ACTIVE', 'RETRYING')
              AND next_charge_at <= UTC_TIMESTAMP()
              AND (processing_until IS NULL OR processing_until < UTC_TIMESTAMP())`,
           [sub.id]
         );
         if (lockRes.affectedRows !== 1) {
-          results.push({ paymentSourceId: sub.payment_source_id, outcome: 'skipped' });
+          results.push({
+            paymentSourceId: sub.payment_source_id,
+            periodKey: cycle.periodKey,
+            outcome: 'skipped_locked',
+          });
+          continue;
+        }
+
+        // Strict anti-double-charge evaluation for the current 1-14 / 15-31 period
+        const [paidRows] = await pool.execute<RowDataPacket[]>(
+          `SELECT COUNT(*) AS cnt FROM wompi_subscription_charges
+           WHERE subscription_id = ? AND period_key = ? AND status IN ('APPROVED', 'PENDING')`,
+          [sub.id, cycle.periodKey]
+        );
+        const alreadyPaidInPeriod =
+          sub.last_paid_period_key === cycle.periodKey || Number(paidRows[0]?.cnt || 0) > 0;
+
+        if (alreadyPaidInPeriod) {
+          await pool.execute(
+            `UPDATE wompi_subscriptions
+             SET status = 'ACTIVE',
+                 last_paid_period_key = ?,
+                 current_cycle_key = ?,
+                 next_charge_at = ?,
+                 failed_attempts = 0,
+                 failure_category = NULL,
+                 first_failed_at = NULL,
+                 retry_deadline_at = NULL,
+                 processing_until = NULL
+             WHERE id = ?`,
+            [cycle.periodKey, cycle.periodKey, getNextCycleStartMysqlUtc(sub.frequency), sub.id]
+          );
+          skippedAlreadyPaid++;
+          results.push({
+            paymentSourceId: sub.payment_source_id,
+            periodKey: cycle.periodKey,
+            outcome: 'skipped_paid',
+          });
           continue;
         }
 
         processed++;
+        const isSameCycleRetry = sub.status === 'RETRYING' && sub.current_cycle_key === cycle.periodKey;
+        const previousFailures = isSameCycleRetry ? Number(sub.failed_attempts || 0) : 0;
+
         try {
           const txResult = await createWompiSourceTransaction({
             cfg,
@@ -1265,101 +1927,213 @@ async function startServer() {
           const txReference = txData?.reference || txResult.reference;
           const txAmountInCents = txData?.amount_in_cents || txResult.amountInCents;
 
-          if (txId) {
-            await pool.execute(
-              `INSERT INTO wompi_subscription_charges
-                (subscription_id, tx_id, reference, amount_in_cents, currency, status, status_message, trigger_source)
-               VALUES (?, ?, ?, ?, 'COP', ?, ?, 'AUTO_CRON')
-               ON DUPLICATE KEY UPDATE status = VALUES(status), status_message = VALUES(status_message)`,
-              [sub.id, txId, txReference, txAmountInCents, txStatus || 'UNKNOWN', txStatusMessage.slice(0, 240) || null]
-            );
-          }
-
           const isAccepted =
             txResult.ok && Boolean(txId) && txStatus !== 'DECLINED' && txStatus !== 'ERROR';
 
+          const rawReason =
+            txStatusMessage ||
+            txResult.json?.error?.reason ||
+            (txResult.json?.error?.messages
+              ? Object.values(txResult.json.error.messages).flat().join(' ')
+              : '') ||
+            `HTTP ${txResult.httpStatus}`;
+          const failureCategory = isAccepted ? null : classifyWompiFailure(rawReason);
+
+          if (txId) {
+            await pool.execute(
+              `INSERT INTO wompi_subscription_charges
+                (subscription_id, tx_id, reference, amount_in_cents, currency, status, status_message, trigger_source, period_key, failure_category)
+               VALUES (?, ?, ?, ?, 'COP', ?, ?, 'AUTO_CRON', ?, ?)
+               ON DUPLICATE KEY UPDATE status = VALUES(status), status_message = VALUES(status_message), failure_category = VALUES(failure_category)`,
+              [
+                sub.id,
+                txId,
+                txReference,
+                txAmountInCents,
+                txStatus || 'UNKNOWN',
+                txStatusMessage.slice(0, 240) || null,
+                cycle.periodKey,
+                failureCategory,
+              ]
+            );
+          }
+
           if (isAccepted) {
-            const nextChargeMysql = toMysqlUtcDateTime(calculateNextChargeIso(sub.frequency));
+            const nextChargeMysql = getNextCycleStartMysqlUtc(sub.frequency);
             await pool.execute(
               `UPDATE wompi_subscriptions
-               SET next_charge_at = ?, last_charged_at = UTC_TIMESTAMP(),
+               SET status = 'ACTIVE',
+                   next_charge_at = ?, last_charged_at = UTC_TIMESTAMP(),
                    last_tx_id = ?, last_tx_status = ?, last_tx_reference = ?,
-                   failed_attempts = 0, last_error = NULL, processing_until = NULL
+                   last_paid_period_key = ?, current_cycle_key = ?,
+                   failed_attempts = 0, failure_category = NULL,
+                   first_failed_at = NULL, retry_deadline_at = NULL,
+                   last_error = NULL, processing_until = NULL
                WHERE id = ?`,
-              [nextChargeMysql, txId, txStatus || 'PENDING', txReference, sub.id]
+              [nextChargeMysql, txId, txStatus || 'PENDING', txReference, cycle.periodKey, cycle.periodKey, sub.id]
             );
+            if (sub.status === 'RETRYING') {
+              const notifOutcome = await recordAndSendNotification({
+                pool,
+                subscriptionId: sub.id,
+                periodKey: cycle.periodKey,
+                recipientEmail: sub.customer_email,
+                recipientName: sub.customer_name,
+                maskedLabel: sub.masked_label,
+                amountCOP: Number(sub.amount_cop),
+                donationType: sub.donation_type,
+                notificationType: 'PAYMENT_RECOVERED',
+                reasonEs: 'Pago aprobado',
+              }).catch(() => 'FAILED' as const);
+              if (notifOutcome === 'SENT') notificationsSent++;
+              if (notifOutcome === 'PENDING_SMTP') notificationsPendingSmtp++;
+            }
             approvedOrPending++;
             results.push({
               paymentSourceId: sub.payment_source_id,
+              periodKey: cycle.periodKey,
               outcome: 'charged',
               txStatus: txStatus || 'PENDING',
             });
           } else {
-            const nextFailures = Number(sub.failed_attempts || 0) + 1;
-            const nextStatus = nextFailures >= 3 ? 'PAUSED' : 'ACTIVE';
-            const reasonText =
-              txStatusMessage ||
-              txResult.json?.error?.reason ||
-              (txResult.json?.error?.messages
-                ? Object.values(txResult.json.error.messages).flat().join(' ')
-                : '') ||
-              `HTTP ${txResult.httpStatus}`;
+            const nextFailures = previousFailures + 1;
+            const pastWindowEnd = cycle.bogotaDay >= cycle.windowEndDay;
+            const mustNotifyUpdate =
+              failureCategory === 'EXPIRED_OR_INVALID' || pastWindowEnd || nextFailures >= 5;
 
-            await pool.execute(
-              `UPDATE wompi_subscriptions
-               SET status = ?,
-                   failed_attempts = ?,
-                   next_charge_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 24 HOUR),
-                   last_tx_id = COALESCE(NULLIF(?, ''), last_tx_id),
-                   last_tx_status = COALESCE(NULLIF(?, ''), last_tx_status),
-                   last_tx_reference = COALESCE(NULLIF(?, ''), last_tx_reference),
-                   last_error = ?,
-                   processing_until = NULL
-               WHERE id = ?`,
-              [
-                nextStatus,
-                nextFailures,
-                txId,
-                txStatus,
-                txReference,
-                reasonText.slice(0, 240),
-                sub.id,
-              ]
-            );
-            failedOrPaused++;
-            results.push({
-              paymentSourceId: sub.payment_source_id,
-              outcome: nextStatus === 'PAUSED' ? 'paused' : 'failed',
-              txStatus: txStatus || 'ERROR',
-            });
+            if (mustNotifyUpdate) {
+              const deadlineMysql = toMysqlUtcDateTime(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000));
+              await pool.execute(
+                `UPDATE wompi_subscriptions
+                 SET status = 'NEEDS_UPDATE',
+                     failed_attempts = ?,
+                     failure_category = ?,
+                     current_cycle_key = ?,
+                     first_failed_at = COALESCE(first_failed_at, UTC_TIMESTAMP()),
+                     retry_deadline_at = ?,
+                     last_tx_id = COALESCE(NULLIF(?, ''), last_tx_id),
+                     last_tx_status = COALESCE(NULLIF(?, ''), last_tx_status),
+                     last_tx_reference = COALESCE(NULLIF(?, ''), last_tx_reference),
+                     last_error = ?,
+                     processing_until = NULL
+                 WHERE id = ?`,
+                [
+                  nextFailures,
+                  failureCategory,
+                  cycle.periodKey,
+                  deadlineMysql,
+                  txId,
+                  txStatus,
+                  txReference,
+                  rawReason.slice(0, 240),
+                  sub.id,
+                ]
+              );
+              const friendlyReason =
+                failureCategory === 'EXPIRED_OR_INVALID'
+                  ? 'Tarjeta vencida, bloqueada o inválida'
+                  : failureCategory === 'INSUFFICIENT_FUNDS'
+                  ? 'Fondos insuficientes tras varios intentos'
+                  : `Pago rechazado (${rawReason.slice(0, 120)})`;
+              const notifOutcome = await recordAndSendNotification({
+                pool,
+                subscriptionId: sub.id,
+                periodKey: cycle.periodKey,
+                recipientEmail: sub.customer_email,
+                recipientName: sub.customer_name,
+                maskedLabel: sub.masked_label,
+                amountCOP: Number(sub.amount_cop),
+                donationType: sub.donation_type,
+                notificationType: 'UPDATE_REQUIRED',
+                reasonEs: friendlyReason,
+              }).catch(() => 'FAILED' as const);
+              if (notifOutcome === 'SENT') notificationsSent++;
+              if (notifOutcome === 'PENDING_SMTP') notificationsPendingSmtp++;
+              needsUpdate++;
+              results.push({
+                paymentSourceId: sub.payment_source_id,
+                periodKey: cycle.periodKey,
+                outcome: 'needs_update',
+                txStatus: txStatus || 'ERROR',
+                failureCategory: failureCategory || undefined,
+              });
+            } else {
+              await pool.execute(
+                `UPDATE wompi_subscriptions
+                 SET status = 'RETRYING',
+                     failed_attempts = ?,
+                     failure_category = ?,
+                     current_cycle_key = ?,
+                     first_failed_at = COALESCE(first_failed_at, UTC_TIMESTAMP()),
+                     next_charge_at = ?,
+                     last_tx_id = COALESCE(NULLIF(?, ''), last_tx_id),
+                     last_tx_status = COALESCE(NULLIF(?, ''), last_tx_status),
+                     last_tx_reference = COALESCE(NULLIF(?, ''), last_tx_reference),
+                     last_error = ?,
+                     processing_until = NULL
+                 WHERE id = ?`,
+                [
+                  nextFailures,
+                  failureCategory,
+                  cycle.periodKey,
+                  getNextRetryMysqlUtc(),
+                  txId,
+                  txStatus,
+                  txReference,
+                  rawReason.slice(0, 240),
+                  sub.id,
+                ]
+              );
+              retrying++;
+              results.push({
+                paymentSourceId: sub.payment_source_id,
+                periodKey: cycle.periodKey,
+                outcome: 'retrying',
+                txStatus: txStatus || 'ERROR',
+                failureCategory: failureCategory || undefined,
+              });
+            }
           }
         } catch (chargeErr) {
-          const nextFailures = Number(sub.failed_attempts || 0) + 1;
-          const nextStatus = nextFailures >= 3 ? 'PAUSED' : 'ACTIVE';
+          const nextFailures = previousFailures + 1;
           const errMsg = chargeErr instanceof Error ? chargeErr.message : 'Network error';
           await pool.execute(
             `UPDATE wompi_subscriptions
-             SET status = ?, failed_attempts = ?,
-                 next_charge_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 24 HOUR),
-                 last_error = ?, processing_until = NULL
+             SET status = 'RETRYING',
+                 failed_attempts = ?,
+                 failure_category = 'NETWORK_ERROR',
+                 current_cycle_key = ?,
+                 first_failed_at = COALESCE(first_failed_at, UTC_TIMESTAMP()),
+                 next_charge_at = ?,
+                 last_error = ?,
+                 processing_until = NULL
              WHERE id = ?`,
-            [nextStatus, nextFailures, errMsg.slice(0, 240), sub.id]
+            [nextFailures, cycle.periodKey, getNextRetryMysqlUtc(), errMsg.slice(0, 240), sub.id]
           );
-          failedOrPaused++;
+          retrying++;
           results.push({
             paymentSourceId: sub.payment_source_id,
-            outcome: nextStatus === 'PAUSED' ? 'paused' : 'failed',
+            periodKey: cycle.periodKey,
+            outcome: 'retrying',
             txStatus: 'ERROR',
+            failureCategory: 'NETWORK_ERROR',
           });
         }
       }
 
       return res.json({
         environment: cfg.environment,
+        bogotaDate: getBogotaDateParts(),
+        smtpConfigured: getSmtpConfig().configured,
         dueFound: candidates.length,
         processed,
         approvedOrPending,
-        failedOrPaused,
+        skippedAlreadyPaid,
+        retrying,
+        needsUpdate,
+        pausedAfterGrace,
+        notificationsSent,
+        notificationsPendingSmtp,
         results,
       });
     } catch (err) {
@@ -1550,18 +2324,77 @@ async function startServer() {
         getReadyDbPool()
           .then(async (pool) => {
             if (!pool) return;
+            const isFailure = txStatus === 'DECLINED' || txStatus === 'ERROR';
+            const failureCat = isFailure ? classifyWompiFailure(txMessage || txStatus) : null;
             await pool.execute(
               `UPDATE wompi_subscription_charges
-               SET status = ?, status_message = COALESCE(?, status_message)
+               SET status = ?, status_message = COALESCE(?, status_message), failure_category = COALESCE(?, failure_category)
                WHERE tx_id = ?`,
-              [txStatus, txMessage, txId]
+              [txStatus, txMessage, failureCat, txId]
             );
+            if (!isFailure) {
+              await pool.execute(
+                `UPDATE wompi_subscriptions
+                 SET last_tx_status = ?, status = IF(status = 'RETRYING', 'ACTIVE', status)
+                 WHERE last_tx_id = ?`,
+                [txStatus, txId]
+              );
+              return;
+            }
+            const [subRows] = await pool.execute<SubscriptionRow[]>(
+              `SELECT id, masked_label, customer_name, customer_email, donation_type, amount_cop,
+                      frequency, current_cycle_key, last_paid_period_key
+               FROM wompi_subscriptions
+               WHERE last_tx_id = ?
+               LIMIT 1`,
+              [txId]
+            );
+            const sub = subRows[0];
+            if (!sub) return;
+            const periodKey = sub.current_cycle_key || getCycleInfo(sub.frequency).periodKey;
+            const shouldClearPaid = sub.last_paid_period_key === periodKey;
+            const nextStatus = failureCat === 'EXPIRED_OR_INVALID' ? 'NEEDS_UPDATE' : 'RETRYING';
+            const deadlineMysql =
+              nextStatus === 'NEEDS_UPDATE'
+                ? toMysqlUtcDateTime(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000))
+                : null;
             await pool.execute(
               `UPDATE wompi_subscriptions
-               SET last_tx_status = ?
-               WHERE last_tx_id = ?`,
-              [txStatus, txId]
+               SET status = ?,
+                   last_tx_status = ?,
+                   failure_category = ?,
+                   last_error = COALESCE(?, last_error),
+                   last_paid_period_key = IF(?, NULL, last_paid_period_key),
+                   first_failed_at = COALESCE(first_failed_at, UTC_TIMESTAMP()),
+                   retry_deadline_at = COALESCE(?, retry_deadline_at),
+                   next_charge_at = IF(? = 'RETRYING', ?, next_charge_at)
+               WHERE id = ?`,
+              [
+                nextStatus,
+                txStatus,
+                failureCat,
+                txMessage,
+                shouldClearPaid ? 1 : 0,
+                deadlineMysql,
+                nextStatus,
+                getNextRetryMysqlUtc(),
+                sub.id,
+              ]
             );
+            if (nextStatus === 'NEEDS_UPDATE') {
+              await recordAndSendNotification({
+                pool,
+                subscriptionId: sub.id,
+                periodKey,
+                recipientEmail: sub.customer_email,
+                recipientName: sub.customer_name,
+                maskedLabel: sub.masked_label,
+                amountCOP: Number(sub.amount_cop),
+                donationType: sub.donation_type,
+                notificationType: 'UPDATE_REQUIRED',
+                reasonEs: txMessage || 'Tarjeta vencida o inválida',
+              }).catch(() => {});
+            }
           })
           .catch((dbErr) => {
             console.error('Webhook DB sync failed:', dbErr instanceof Error ? dbErr.message : dbErr);

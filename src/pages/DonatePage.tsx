@@ -1068,6 +1068,17 @@ export const DonatePage: React.FC<DonatePageProps> = ({
                           'Your card is encrypted in your browser before sending; full card numbers and CVC are never stored.'
                         )}
                       </p>
+                      <p className="text-[11px] text-[#306692] font-medium pt-0.5">
+                        {frequency === '15_days'
+                          ? t(
+                              'Evaluamos automáticamente si ya aportaste en el ciclo (1–14: cobro del 10 al 15 · 15–31: cobro del 20 al 25). Nunca cobramos dos veces en el mismo periodo.',
+                              'We automatically check if this cycle is already paid (days 1–14: billed 10–15 · days 15–31: billed 20–25). You are never charged twice in the same period.'
+                            )
+                          : t(
+                              'Evaluamos automáticamente tu ciclo antes de cobrar (ventana del 20 al 25). Si un pago falla, reintentamos o te avisamos para actualizar tu método en los siguientes 15 días.',
+                              'We automatically evaluate your cycle before charging (days 20–25 window). If a charge fails, we retry or notify you to update your method within 15 days.'
+                            )}
+                      </p>
                     </div>
 
                     <div className="inline-flex rounded-xl bg-white p-1 border border-[#306692]/20 shrink-0">
