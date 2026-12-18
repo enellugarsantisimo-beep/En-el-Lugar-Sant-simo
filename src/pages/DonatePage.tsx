@@ -134,6 +134,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
     'checking' | 'sandbox' | 'production' | 'unconfigured' | 'no-backend'
   >('checking');
   const [canTokenize, setCanTokenize] = useState(false);
+  const [autoBillingActive, setAutoBillingActive] = useState(false);
   const [returningTx, setReturningTx] = useState<WompiTxStatus | null>(null);
   const wompiRedirectRef = useRef<HTMLAnchorElement>(null);
 
@@ -158,6 +159,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
     reference: string;
     maskedLabel: string;
     frequency: RecurringFrequency;
+    autoBillingSaved?: boolean;
   } | null>(null);
   const [chargingPlanId, setChargingPlanId] = useState<string | null>(null);
   const [savedPlans, setSavedPlans] = useState<SavedRecurringPlan[]>(() => {
@@ -191,9 +193,11 @@ export const DonatePage: React.FC<DonatePageProps> = ({
         const data = (await res.json()) as {
           configured?: boolean;
           canTokenize?: boolean;
+          autoBillingConfigured?: boolean;
           environment?: 'sandbox' | 'production' | 'unconfigured';
         };
         setCanTokenize(Boolean(data.canTokenize));
+        setAutoBillingActive(Boolean(data.autoBillingConfigured));
         if (data.configured && (data.environment === 'sandbox' || data.environment === 'production')) {
           setWompiBackendStatus(data.environment);
         } else {
@@ -203,6 +207,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
       .catch(() => {
         setWompiBackendStatus('no-backend');
         setCanTokenize(false);
+        setAutoBillingActive(false);
       });
   }, []);
 
@@ -546,6 +551,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
         reference: newPlan.lastTxReference,
         maskedLabel: newPlan.maskedLabel,
         frequency: newPlan.frequency,
+        autoBillingSaved: Boolean(psData.autoBillingSaved),
       });
 
       // Clear sensitive card inputs immediately after tokenization
@@ -652,8 +658,44 @@ export const DonatePage: React.FC<DonatePageProps> = ({
     }
   };
 
-  const handleRemovePlan = (paymentSourceId: string) => {
-    setSavedPlans((prev) => prev.filter((p) => p.paymentSourceId !== paymentSourceId));
+  const handleRemovePlan = async (plan: SavedRecurringPlan) => {
+    setWompiError(null);
+    if (autoBillingActive) {
+      try {
+        const res = await fetch(`${WOMPI_API_BASE}/api/wompi/subscriptions/cancel`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            paymentSourceId: plan.paymentSourceId,
+            customerEmail: plan.customerEmail,
+            amountCOP: plan.amountCOP,
+            frequency: plan.frequency,
+            type: plan.type,
+            subscriptionAuthToken: plan.subscriptionAuthToken,
+          }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          setWompiError(
+            data?.error ||
+              t(
+                'No fue posible cancelar la suscripción en el servidor. Intenta de nuevo.',
+                'Could not cancel the subscription on the server. Please try again.'
+              )
+          );
+          return;
+        }
+      } catch {
+        setWompiError(
+          t(
+            'Error de conexión al cancelar la suscripción automática.',
+            'Connection error canceling the automatic subscription.'
+          )
+        );
+        return;
+      }
+    }
+    setSavedPlans((prev) => prev.filter((p) => p.paymentSourceId !== plan.paymentSourceId));
   };
 
   const handleWompiSubmit = async (e: React.FormEvent) => {
@@ -1317,10 +1359,15 @@ export const DonatePage: React.FC<DonatePageProps> = ({
                   <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-emerald-900">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span>
-                      {t(
-                        `Medio de pago tokenizado (${recurringSuccess.maskedLabel}) y primer cobro generado.`,
-                        `Payment method tokenized (${recurringSuccess.maskedLabel}) and first charge processed.`
-                      )}
+                      {recurringSuccess.autoBillingSaved
+                        ? t(
+                            `Donación automática activada (${recurringSuccess.maskedLabel}) y primer cobro generado.`,
+                            `Automatic recurring donation activated (${recurringSuccess.maskedLabel}) and first charge processed.`
+                          )
+                        : t(
+                            `Medio de pago tokenizado (${recurringSuccess.maskedLabel}) y primer cobro generado.`,
+                            `Payment method tokenized (${recurringSuccess.maskedLabel}) and first charge processed.`
+                          )}
                     </span>
                   </div>
                   <div className="text-xs text-emerald-800 space-y-0.5 font-mono">
@@ -1385,13 +1432,20 @@ export const DonatePage: React.FC<DonatePageProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                      {t('Tus medios tokenizados guardados en este navegador', 'Your tokenized recurring methods saved in this browser')}
+                      {autoBillingActive
+                        ? t('Tus donaciones recurrentes activas', 'Your active recurring donations')
+                        : t('Tus medios tokenizados guardados en este navegador', 'Your tokenized recurring methods saved in this browser')}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      {t(
-                        'Puedes ejecutar un nuevo cobro con un clic usando el token de Wompi. Para cobros automáticos desatendidos en segundo plano se requiere conectar una base de datos en la nube.',
-                        'You can trigger a recurring charge in one click using the Wompi token. Unattended background charges require a cloud database.'
-                      )}
+                      {autoBillingActive
+                        ? t(
+                            'Tu plan quedó guardado de forma segura en el servidor y se cobrará automáticamente en cada fecha programada. Puedes cancelarlo cuando quieras con el ícono de papelera.',
+                            'Your plan is saved securely on the server and charges automatically on each scheduled date. You can cancel anytime using the trash icon.'
+                          )
+                        : t(
+                            'Puedes ejecutar un nuevo cobro con un clic usando el token de Wompi. Para cobros automáticos desatendidos en segundo plano se requiere conectar una base de datos en la nube.',
+                            'You can trigger a recurring charge in one click using the Wompi token. Unattended background charges require a cloud database.'
+                          )}
                     </p>
                   </div>
                 </div>
@@ -1422,8 +1476,12 @@ export const DonatePage: React.FC<DonatePageProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => handleRemovePlan(plan.paymentSourceId)}
-                          title={t('Eliminar método guardado', 'Remove saved method')}
+                          onClick={() => handleRemovePlan(plan)}
+                          title={
+                            autoBillingActive
+                              ? t('Cancelar suscripción automática', 'Cancel automatic subscription')
+                              : t('Eliminar método guardado', 'Remove saved method')
+                          }
                           className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
