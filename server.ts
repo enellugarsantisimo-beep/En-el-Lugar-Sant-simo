@@ -160,6 +160,10 @@ function bogotaDateToMysqlUtc(year: number, month: number, day: number, hourBogo
   return toMysqlUtcDateTime(utcDate);
 }
 
+function getLastDayOfMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
 interface CycleInfo {
   periodKey: string;
   windowStartDay: number;
@@ -171,12 +175,19 @@ interface CycleInfo {
   labelEs: string;
 }
 
-function getCycleInfo(frequency: string, now = new Date()): CycleInfo {
+function getCycleInfo(
+  frequency: string,
+  now = new Date(),
+  overrideHalf?: 'Q1' | 'Q2'
+): CycleInfo {
   const { year, month, day } = getBogotaDateParts(now);
   const mm = String(month).padStart(2, '0');
+  const lastDay = getLastDayOfMonth(year, month);
+  const end25_30 = Math.min(30, lastDay);
 
   if (frequency === '15_days') {
-    if (day <= 15) {
+    const useQ1 = overrideHalf ? overrideHalf === 'Q1' : day <= 14;
+    if (useQ1) {
       return {
         periodKey: `${year}-${mm}-Q1`,
         windowStartDay: 10,
@@ -185,31 +196,31 @@ function getCycleInfo(frequency: string, now = new Date()): CycleInfo {
         bogotaYear: year,
         bogotaMonth: month,
         inWindow: day >= 10 && day <= 15,
-        labelEs: `Quincena 1 (1–14, ventana 10–15) · ${mm}/${year}`,
+        labelEs: `Quincena 1 (evalúa 1–14 · cobro 10 · reintentos 11–15) · ${mm}/${year}`,
       };
     }
     return {
       periodKey: `${year}-${mm}-Q2`,
-      windowStartDay: 20,
-      windowEndDay: 25,
+      windowStartDay: 25,
+      windowEndDay: end25_30,
       bogotaDay: day,
       bogotaYear: year,
       bogotaMonth: month,
-      inWindow: day >= 20 && day <= 25,
-      labelEs: `Quincena 2 (15–31, ventana 20–25) · ${mm}/${year}`,
+      inWindow: day >= 25 && day <= end25_30,
+      labelEs: `Quincena 2 (evalúa 15–${lastDay} · cobro 25 · reintentos 25–${end25_30}) · ${mm}/${year}`,
     };
   }
 
   const suffix = frequency === '3_months' ? '3M' : frequency === '6_months' ? '6M' : 'M';
   return {
     periodKey: `${year}-${mm}-${suffix}`,
-    windowStartDay: 20,
-    windowEndDay: 25,
+    windowStartDay: 25,
+    windowEndDay: end25_30,
     bogotaDay: day,
     bogotaYear: year,
     bogotaMonth: month,
-    inWindow: day >= 20 && day <= 25,
-    labelEs: `Ciclo ${suffix} (ventana 20–25) · ${mm}/${year}`,
+    inWindow: day >= 25 && day <= end25_30,
+    labelEs: `Ciclo ${suffix} (evalúa 15–${lastDay} · cobro 25 · reintentos 25–${end25_30}) · ${mm}/${year}`,
   };
 }
 
@@ -221,12 +232,19 @@ function addMonthsYearMonth(year: number, month: number, monthsToAdd: number): {
   };
 }
 
-function getNextCycleStartMysqlUtc(frequency: string, now = new Date()): string {
+function getNextCycleStartMysqlUtc(
+  frequency: string,
+  now = new Date(),
+  completedPeriodKey?: string | null
+): string {
   const { year, month, day } = getBogotaDateParts(now);
 
   if (frequency === '15_days') {
-    if (day <= 15) {
-      return bogotaDateToMysqlUtc(year, month, 20, 9);
+    const completedQ1 = completedPeriodKey
+      ? completedPeriodKey.endsWith('-Q1')
+      : day <= 14;
+    if (completedQ1) {
+      return bogotaDateToMysqlUtc(year, month, 25, 9);
     }
     const next = addMonthsYearMonth(year, month, 1);
     return bogotaDateToMysqlUtc(next.year, next.month, 10, 9);
@@ -234,7 +252,7 @@ function getNextCycleStartMysqlUtc(frequency: string, now = new Date()): string 
 
   const monthsToAdd = frequency === '3_months' ? 3 : frequency === '6_months' ? 6 : 1;
   const next = addMonthsYearMonth(year, month, monthsToAdd);
-  return bogotaDateToMysqlUtc(next.year, next.month, 20, 9);
+  return bogotaDateToMysqlUtc(next.year, next.month, 25, 9);
 }
 
 function getNextRetryMysqlUtc(now = new Date()): string {
@@ -1819,13 +1837,97 @@ async function startServer() {
         }
       }
 
-      // Phase 2: Evaluate ACTIVE and RETRYING subscriptions due now
+      // Determine which conditional rule applies today (or explicit ?mode= override)
+      const bogotaToday = getBogotaDateParts();
+      const lastDayOfMonth = getLastDayOfMonth(bogotaToday.year, bogotaToday.month);
+      const retryEnd25_30 = Math.min(30, lastDayOfMonth);
+      const rawMode = typeof req.query.mode === 'string' ? req.query.mode.trim().toLowerCase() : 'auto';
+      const allowedModes = new Set([
+        'auto',
+        'eval_1_14',
+        'eval_15_31',
+        'retry_10_15',
+        'retry_25_30',
+      ]);
+      const requestedMode = allowedModes.has(rawMode) ? rawMode : 'auto';
+
+      type ActiveRule =
+        | 'eval_1_14'
+        | 'eval_15_31'
+        | 'retry_10_15'
+        | 'retry_25_30'
+        | 'grace_check_only';
+
+      let activeRule: ActiveRule = 'grace_check_only';
+      if (requestedMode !== 'auto') {
+        activeRule = requestedMode as ActiveRule;
+      } else if (bogotaToday.day === 10) {
+        activeRule = 'eval_1_14';
+      } else if (bogotaToday.day >= 11 && bogotaToday.day <= 15) {
+        activeRule = 'retry_10_15';
+      } else if (bogotaToday.day === 25) {
+        activeRule = 'eval_15_31';
+      } else if (bogotaToday.day >= 26 && bogotaToday.day <= retryEnd25_30) {
+        activeRule = 'retry_25_30';
+      } else {
+        activeRule = 'grace_check_only';
+      }
+
+      if (activeRule === 'grace_check_only') {
+        return res.json({
+          environment: cfg.environment,
+          bogotaDate: bogotaToday,
+          requestedMode,
+          activeRule,
+          smtpConfigured: getSmtpConfig().configured,
+          dueFound: 0,
+          processed: 0,
+          approvedOrPending: 0,
+          skippedAlreadyPaid: 0,
+          retrying: 0,
+          needsUpdate: 0,
+          pausedAfterGrace,
+          notificationsSent: 0,
+          notificationsPendingSmtp: 0,
+          results: [],
+        });
+      }
+
+      // Phase 2: Select strictly the subscriptions matching today's conditional rule
+      let candidateWhereSql = '';
+      if (activeRule === 'eval_1_14') {
+        candidateWhereSql = `status = 'ACTIVE' AND frequency = '15_days'`;
+      } else if (activeRule === 'retry_10_15') {
+        candidateWhereSql = `(
+          (status = 'RETRYING' AND current_cycle_key LIKE '%-Q1')
+          OR (status = 'ACTIVE' AND frequency = '15_days')
+        )`;
+      } else if (activeRule === 'eval_15_31') {
+        candidateWhereSql = `(
+          status = 'ACTIVE'
+          OR (status = 'RETRYING' AND (
+            current_cycle_key LIKE '%-Q2'
+            OR current_cycle_key LIKE '%-M'
+            OR current_cycle_key LIKE '%-3M'
+            OR current_cycle_key LIKE '%-6M'
+          ))
+        )`;
+      } else {
+        // retry_25_30: strictly retry rejected payments from the 25-30 window
+        candidateWhereSql = `status = 'RETRYING' AND (
+          current_cycle_key LIKE '%-Q2'
+          OR current_cycle_key LIKE '%-M'
+          OR current_cycle_key LIKE '%-3M'
+          OR current_cycle_key LIKE '%-6M'
+        )`;
+      }
+
       const [candidates] = await pool.execute<SubscriptionRow[]>(
         `SELECT id, payment_source_id, source_type, masked_label, customer_name, customer_email,
                 donation_type, amount_cop, frequency, installments, status, environment,
                 failed_attempts, last_paid_period_key, current_cycle_key, first_failed_at
          FROM wompi_subscriptions
-         WHERE status IN ('ACTIVE', 'RETRYING')
+         WHERE ${candidateWhereSql}
            AND environment = ?
            AND next_charge_at <= UTC_TIMESTAMP()
            AND (processing_until IS NULL OR processing_until < UTC_TIMESTAMP())
@@ -1849,8 +1951,15 @@ async function startServer() {
         failureCategory?: string;
       }> = [];
 
+      const cycleHalfOverride: 'Q1' | 'Q2' | undefined =
+        activeRule === 'eval_1_14' || activeRule === 'retry_10_15'
+          ? 'Q1'
+          : activeRule === 'eval_15_31' || activeRule === 'retry_25_30'
+          ? 'Q2'
+          : undefined;
+
       for (const sub of candidates) {
-        const cycle = getCycleInfo(sub.frequency);
+        const cycle = getCycleInfo(sub.frequency, new Date(), cycleHalfOverride);
 
         // Atomic row lock so overlapping cron triggers can never double-charge the same donor
         const [lockRes] = await pool.execute<ResultSetHeader>(
@@ -1871,7 +1980,7 @@ async function startServer() {
           continue;
         }
 
-        // Strict anti-double-charge evaluation for the current 1-14 / 15-31 period
+        // Strict anti-double-charge evaluation for the period (1-14 for Q1, 15-31 for Q2/monthly)
         const [paidRows] = await pool.execute<RowDataPacket[]>(
           `SELECT COUNT(*) AS cnt FROM wompi_subscription_charges
            WHERE subscription_id = ? AND period_key = ? AND status IN ('APPROVED', 'PENDING')`,
@@ -1893,7 +2002,12 @@ async function startServer() {
                  retry_deadline_at = NULL,
                  processing_until = NULL
              WHERE id = ?`,
-            [cycle.periodKey, cycle.periodKey, getNextCycleStartMysqlUtc(sub.frequency), sub.id]
+            [
+              cycle.periodKey,
+              cycle.periodKey,
+              getNextCycleStartMysqlUtc(sub.frequency, new Date(), cycle.periodKey),
+              sub.id,
+            ]
           );
           skippedAlreadyPaid++;
           results.push({
@@ -1959,7 +2073,11 @@ async function startServer() {
           }
 
           if (isAccepted) {
-            const nextChargeMysql = getNextCycleStartMysqlUtc(sub.frequency);
+            const nextChargeMysql = getNextCycleStartMysqlUtc(
+              sub.frequency,
+              new Date(),
+              cycle.periodKey
+            );
             await pool.execute(
               `UPDATE wompi_subscriptions
                SET status = 'ACTIVE',
@@ -2123,7 +2241,9 @@ async function startServer() {
 
       return res.json({
         environment: cfg.environment,
-        bogotaDate: getBogotaDateParts(),
+        bogotaDate: bogotaToday,
+        requestedMode,
+        activeRule,
         smtpConfigured: getSmtpConfig().configured,
         dueFound: candidates.length,
         processed,

@@ -1071,12 +1071,12 @@ export const DonatePage: React.FC<DonatePageProps> = ({
                       <p className="text-[11px] text-[#306692] font-medium pt-0.5">
                         {frequency === '15_days'
                           ? t(
-                              'Evaluamos automáticamente si ya aportaste en el ciclo (1–14: cobro del 10 al 15 · 15–31: cobro del 20 al 25). Nunca cobramos dos veces en el mismo periodo.',
-                              'We automatically check if this cycle is already paid (days 1–14: billed 10–15 · days 15–31: billed 20–25). You are never charged twice in the same period.'
+                              'Evaluamos si ya aportaste en el ciclo (1–14: cobro el día 10 y reintentos 11–15 · 15–31: cobro el día 25 y reintentos 25–30). Nunca cobramos dos veces en el mismo periodo.',
+                              'We check if this cycle is already paid (days 1–14: charged on the 10th, retried 11–15 · days 15–31: charged on the 25th, retried 25–30). Never charged twice.'
                             )
                           : t(
-                              'Evaluamos automáticamente tu ciclo antes de cobrar (ventana del 20 al 25). Si un pago falla, reintentamos o te avisamos para actualizar tu método en los siguientes 15 días.',
-                              'We automatically evaluate your cycle before charging (days 20–25 window). If a charge fails, we retry or notify you to update your method within 15 days.'
+                              'Evaluamos el ciclo del 15 al 31 antes de cobrar (cobro el día 25 y reintentos del 25 al 30). Si un pago falla, te avisamos para actualizar tu método en los siguientes 15 días.',
+                              'We evaluate the 15–31 cycle before charging (charged on the 25th, retried 25–30). If a charge fails, we notify you to update your method within 15 days.'
                             )}
                       </p>
                     </div>
