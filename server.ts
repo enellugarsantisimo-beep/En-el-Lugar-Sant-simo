@@ -1297,6 +1297,7 @@ async function startServer() {
       const txStatusMessage = txResult.json.data.status_message || '';
 
       let autoBillingSaved = false;
+      let replacedPreviousCount = 0;
       if (getDbConfig()) {
         try {
           const pool = await getReadyDbPool();
@@ -1313,6 +1314,35 @@ async function startServer() {
               ? getNextRetryMysqlUtc()
               : getNextCycleStartMysqlUtc(cleanFrequency);
             const lastPaidKey = isHardFail ? null : initialCycle.periodKey;
+
+            // Cancel older active (same donation type) or failing (retrying/needs_update)
+            // plans for the same donor email so updating a card/Nequi never double-charges.
+            // Only runs when the new payment source did not immediately fail.
+            if (!isHardFail) {
+              const replacementNote = `Reemplazada por nuevo método de pago (fuente ${paymentSourceId})`.slice(0, 240);
+              const [replaceRes] = await pool.execute<ResultSetHeader>(
+                `UPDATE wompi_subscriptions
+                 SET status = 'CANCELLED',
+                     processing_until = NULL,
+                     retry_deadline_at = NULL,
+                     last_error = ?
+                 WHERE customer_email = ?
+                   AND environment = ?
+                   AND payment_source_id <> ?
+                   AND (
+                     (status = 'ACTIVE' AND donation_type = ?)
+                     OR status IN ('RETRYING', 'NEEDS_UPDATE')
+                   )`,
+                [
+                  replacementNote,
+                  cleanEmail.toLowerCase(),
+                  cfg.environment,
+                  paymentSourceId,
+                  cleanDonationType,
+                ]
+              );
+              replacedPreviousCount = replaceRes.affectedRows || 0;
+            }
 
             const [upsertRes] = await pool.execute<ResultSetHeader>(
               `INSERT INTO wompi_subscriptions
@@ -1434,6 +1464,7 @@ async function startServer() {
         installments: cleanInstallments,
         nextChargeAt,
         autoBillingSaved,
+        replacedPreviousCount,
         subscriptionAuthToken,
         transaction: {
           id: txId,
