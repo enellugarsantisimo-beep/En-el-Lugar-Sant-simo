@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { PageId } from '../../types';
 import { CHURCH_INFO } from '../../data/churchData';
 import { useLanguage } from '../../context/LanguageContext';
+import { useAuth } from '../../context/AuthContext';
 import {
   Menu,
   X,
@@ -20,6 +21,7 @@ import {
   Globe,
   ExternalLink,
   ShoppingBag,
+  UserCircle2,
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -44,6 +46,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const { lang, toggleLang, t } = useLanguage();
+  const { user } = useAuth();
+  const firstNameLabel = user?.firstNames?.trim().split(/\s+/)[0] || '';
 
   useEffect(() => {
     const handleScroll = () => {
@@ -198,6 +202,26 @@ export const Navbar: React.FC<NavbarProps> = ({
 
               <button
                 type="button"
+                onClick={() => handleNavClick('cuenta')}
+                aria-label={user ? t('Mi cuenta', 'My account') : t('Iniciar sesión', 'Sign in')}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  currentPage === 'cuenta'
+                    ? 'bg-[#306692] border-[#306692] text-white'
+                    : user
+                    ? 'bg-[#f0f6fd] border-[#306692]/30 text-[#306692] hover:bg-[#e1edf9]'
+                    : 'bg-white border-slate-200 text-slate-800 hover:bg-stone-50'
+                }`}
+              >
+                <UserCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  {user
+                    ? t(`Hola, ${firstNameLabel}`, `Hi, ${firstNameLabel}`)
+                    : t('Iniciar sesión', 'Sign in')}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => handleNavClick('dona')}
                 className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold rounded-lg transition-all shadow-sm bg-[#eb1339] hover:bg-[#c90f30] text-white whitespace-nowrap shrink-0 cursor-pointer ${
                   currentPage === 'dona' ? 'ring-2 ring-[#eb1339]/40 ring-offset-1' : ''
@@ -308,6 +332,23 @@ export const Navbar: React.FC<NavbarProps> = ({
               })}
 
               <div className="pt-4 mt-4 border-t border-slate-100 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => handleNavClick('cuenta')}
+                  className={`w-full flex items-center justify-center gap-2 py-2.5 px-4 font-semibold text-sm rounded-xl border transition-colors cursor-pointer ${
+                    currentPage === 'cuenta'
+                      ? 'bg-[#306692] border-[#306692] text-white'
+                      : 'bg-white border-[#306692]/30 text-[#306692] hover:bg-[#f0f6fd]'
+                  }`}
+                >
+                  <UserCircle2 className="w-4 h-4" />
+                  <span>
+                    {user
+                      ? t(`Mi cuenta (${firstNameLabel})`, `My account (${firstNameLabel})`)
+                      : t('Iniciar sesión / Registrarse', 'Sign in / Register')}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => handleNavClick('dona')}

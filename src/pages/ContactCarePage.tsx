@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { PageId, PastoralCareRequest } from '../types';
 import { SOS_SECTION_DATA } from '../data/churchData';
 import { useLanguage } from '../context/LanguageContext';
+import { useAuth } from '../context/AuthContext';
 import { RedVinylDisc, BibleEmergencyArt } from '../components/common/SosArtwork';
 import {
   Phone,
@@ -22,6 +23,7 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
   onNavigate,
 }) => {
   const { lang, t } = useLanguage();
+  const { user, logActivity } = useAuth();
   const [formData, setFormData] = useState<PastoralCareRequest>({
     fullName: '',
     phone: '',
@@ -35,6 +37,31 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
   const [submitted, setSubmitted] = useState(false);
   const [copiedPhone, setCopiedPhone] = useState(false);
 
+  useEffect(() => {
+    if (user) {
+      setFormData((prev) => ({
+        ...prev,
+        fullName: prev.fullName || user.fullName,
+        phone: prev.phone || user.phone,
+        email: prev.email || user.email,
+      }));
+    }
+  }, [user]);
+
+  const recordSosActivity = () => {
+    if (!formData.message.trim()) return;
+    void logActivity({
+      activityType: 'PASTORAL_CARE',
+      title: `S.O.S · ${formData.reason}`,
+      detail: formData.message.trim(),
+      category: formData.reason,
+      contactName: formData.fullName.trim() || user?.fullName,
+      contactEmail: formData.email?.trim() || user?.email,
+      contactPhone: formData.phone.trim() || user?.phone,
+      isConfidential: formData.isConfidential,
+    });
+  };
+
   const handleCopyPhone = () => {
     navigator.clipboard.writeText(SOS_SECTION_DATA.helplineNumber);
     setCopiedPhone(true);
@@ -43,6 +70,7 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    recordSosActivity();
     setSubmitted(true);
   };
 
@@ -445,7 +473,10 @@ export const ContactCarePage: React.FC<ContactCarePageProps> = ({
                   href={formWhatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={() => setSubmitted(true)}
+                  onClick={() => {
+                    recordSosActivity();
+                    setSubmitted(true);
+                  }}
                   className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs sm:text-sm rounded-xl shadow-md transition-colors flex items-center justify-center gap-2"
                 >
                   <MessageCircle className="w-4 h-4" />

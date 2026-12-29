@@ -23,6 +23,7 @@ import {
   MailCheck,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
+import type { AccountSnapshot } from '../../context/AuthContext';
 import { CHURCH_INFO } from '../../data/churchData';
 
 const WOMPI_API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
@@ -87,9 +88,15 @@ interface DonorProfileSectionProps {
   user: DonorUser | null;
   subscriptions: DonorSubscription[];
   embedded?: boolean;
+  accountMode?: boolean;
   initialResetToken?: string | null;
   onClearResetToken?: () => void;
-  onAuthChange: (token: string | null, user: DonorUser | null, subscriptions: DonorSubscription[]) => void;
+  onAuthChange: (
+    token: string | null,
+    user: DonorUser | null,
+    subscriptions: DonorSubscription[],
+    snapshot?: AccountSnapshot
+  ) => void;
   onSubscriptionsChange: (subscriptions: DonorSubscription[]) => void;
   onUseProfileInDonation?: (user: DonorUser) => void;
 }
@@ -173,6 +180,7 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
   user,
   subscriptions,
   embedded = false,
+  accountMode = false,
   initialResetToken = null,
   onClearResetToken,
   onAuthChange,
@@ -321,14 +329,29 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
 
       setRegPassword('');
       setRegPasswordConfirm('');
-      onAuthChange(data.sessionToken, data.user as DonorUser, (data.subscriptions || []) as DonorSubscription[]);
+      onAuthChange(
+        data.sessionToken,
+        data.user as DonorUser,
+        (data.subscriptions || []) as DonorSubscription[],
+        {
+          subscriptions: data.subscriptions || [],
+          orders: data.orders || [],
+          donations: data.donations || [],
+          activities: data.activities || [],
+        }
+      );
       setProfileTab('subscriptions');
       setDashboardFeedback({
         type: 'success',
-        text: t(
-          'Tu perfil de donante quedó creado y vinculado. Ahora puedes completar tu pago recurrente abajo.',
-          'Your donor profile is ready and linked. You can now complete your recurring donation below.'
-        ),
+        text: accountMode
+          ? t(
+              'Tu cuenta quedó creada y activa. Aquí podrás ver tus compras, donaciones, peticiones de oración y grupos de vida.',
+              'Your account is now active. You can view your purchases, donations, prayer requests, and life groups here.'
+            )
+          : t(
+              'Tu perfil de donante quedó creado y vinculado. Ahora puedes completar tu pago recurrente abajo.',
+              'Your donor profile is ready and linked. You can now complete your recurring donation below.'
+            ),
       });
     } catch {
       setAuthError(
@@ -365,7 +388,17 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
 
       setLoginPassword('');
       setAccountUnlinkedNotice(false);
-      onAuthChange(data.sessionToken, data.user as DonorUser, (data.subscriptions || []) as DonorSubscription[]);
+      onAuthChange(
+        data.sessionToken,
+        data.user as DonorUser,
+        (data.subscriptions || []) as DonorSubscription[],
+        {
+          subscriptions: data.subscriptions || [],
+          orders: data.orders || [],
+          donations: data.donations || [],
+          activities: data.activities || [],
+        }
+      );
       setProfileTab('subscriptions');
       setDashboardFeedback(null);
     } catch {
@@ -495,7 +528,17 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
       }
       setLoginPassword('');
       setAccountUnlinkedNotice(false);
-      onAuthChange(data.sessionToken, data.user as DonorUser, (data.subscriptions || []) as DonorSubscription[]);
+      onAuthChange(
+        data.sessionToken,
+        data.user as DonorUser,
+        (data.subscriptions || []) as DonorSubscription[],
+        {
+          subscriptions: data.subscriptions || [],
+          orders: data.orders || [],
+          donations: data.donations || [],
+          activities: data.activities || [],
+        }
+      );
       setProfileTab('subscriptions');
       setDashboardFeedback({
         type: 'success',
@@ -539,7 +582,17 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
         return;
       }
       if (res.ok && data?.user) {
-        onAuthChange(sessionToken, data.user as DonorUser, (data.subscriptions || []) as DonorSubscription[]);
+        onAuthChange(
+          sessionToken,
+          data.user as DonorUser,
+          (data.subscriptions || []) as DonorSubscription[],
+          {
+            subscriptions: data.subscriptions || [],
+            orders: data.orders || [],
+            donations: data.donations || [],
+            activities: data.activities || [],
+          }
+        );
       }
     } catch {
       setDashboardFeedback({
@@ -580,7 +633,17 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
         });
         return;
       }
-      onAuthChange(sessionToken, data.user as DonorUser, (data.subscriptions || subscriptions) as DonorSubscription[]);
+      onAuthChange(
+        sessionToken,
+        data.user as DonorUser,
+        (data.subscriptions || subscriptions) as DonorSubscription[],
+        {
+          subscriptions: data.subscriptions || subscriptions,
+          orders: data.orders,
+          donations: data.donations,
+          activities: data.activities,
+        }
+      );
       setDashboardFeedback({
         type: 'success',
         text: t('Tus datos personales fueron actualizados correctamente.', 'Your profile details were updated.'),
@@ -762,6 +825,8 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
             <h3 className={embedded ? 'text-base sm:text-lg font-bold font-display text-slate-900' : 'text-xl sm:text-2xl font-bold font-display text-slate-900 tracking-tight'}>
               {user
                 ? t(`Perfil activo: ${user.firstNames} ${user.lastNames}`, `Active profile: ${user.firstNames} ${user.lastNames}`)
+                : accountMode
+                ? t('Tu cuenta en En el Lugar Santísimo', 'Your account at En el Lugar Santísimo')
                 : t('Paso 1 · Tu perfil de donante recurrente', 'Step 1 · Your recurring donor profile')}
             </h3>
             <p className="text-xs text-slate-600 max-w-2xl">
@@ -769,6 +834,11 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
                 ? t(
                     `${user.documentType} ${user.documentNumber} · ${user.email} · ${activeCount} suscripción(es) activa(s)`,
                     `${user.documentType} ${user.documentNumber} · ${user.email} · ${activeCount} active subscription(s)`
+                  )
+                : accountMode
+                ? t(
+                    'Regístrate o inicia sesión para seguir el estado de tus compras, donaciones únicas y recurrentes, peticiones de oración y grupos de vida.',
+                    'Create an account or sign in to track your store orders, one-time and recurring donations, prayer requests, and life groups.'
                   )
                 : t(
                     'Crea tu usuario o inicia sesión para vincular tus datos, actualizar tu información o desvincular tu método cuando lo desees.',

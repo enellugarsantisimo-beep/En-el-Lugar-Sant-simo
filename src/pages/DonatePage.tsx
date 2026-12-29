@@ -3,11 +3,8 @@ import { CompactEncrypt, importSPKI } from 'jose';
 import { PageId } from '../types';
 import { CHURCH_INFO, DONATE_SECTION_DATA } from '../data/churchData';
 import { useLanguage } from '../context/LanguageContext';
-import {
-  DonorProfileSection,
-  type DonorUser,
-  type DonorSubscription,
-} from '../components/donate/DonorProfileSection';
+import { useAuth } from '../context/AuthContext';
+import { DonorProfileSection } from '../components/donate/DonorProfileSection';
 import {
   Heart,
   Copy,
@@ -140,13 +137,31 @@ export const DonatePage: React.FC<DonatePageProps> = ({
   >('checking');
   const [canTokenize, setCanTokenize] = useState(false);
   const [autoBillingActive, setAutoBillingActive] = useState(false);
-  const [dbConfigured, setDbConfigured] = useState<boolean | null>(null);
-  const [donorSessionToken, setDonorSessionToken] = useState<string | null>(null);
-  const [donorUser, setDonorUser] = useState<DonorUser | null>(null);
-  const [donorSubscriptions, setDonorSubscriptions] = useState<DonorSubscription[]>([]);
+  const {
+    sessionToken: donorSessionToken,
+    user: donorUser,
+    subscriptions: donorSubscriptions,
+    dbConfigured: globalDbConfigured,
+    setAuthSession,
+    setSubscriptions: setDonorSubscriptions,
+    refreshAccount,
+  } = useAuth();
+  const [dbConfigured, setDbConfigured] = useState<boolean | null>(globalDbConfigured);
   const [resetTokenFromUrl, setResetTokenFromUrl] = useState<string | null>(null);
   const [returningTx, setReturningTx] = useState<WompiTxStatus | null>(null);
   const wompiRedirectRef = useRef<HTMLAnchorElement>(null);
+
+  useEffect(() => {
+    if (globalDbConfigured !== null) setDbConfigured(globalDbConfigured);
+  }, [globalDbConfigured]);
+
+  useEffect(() => {
+    if (donorUser) {
+      setDonorName((prev) => prev || donorUser.fullName);
+      setDonorEmail((prev) => prev || donorUser.email);
+      setDonorPhone((prev) => prev || donorUser.phone);
+    }
+  }, [donorUser]);
 
   // Tokenization & Recurring State
   const [tokenMethod, setTokenMethod] = useState<TokenizationMethod>('CARD');
@@ -581,18 +596,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
       });
 
       if (donorSessionToken) {
-        fetch(`${WOMPI_API_BASE}/api/donor-auth/me`, {
-          headers: { Authorization: `Bearer ${donorSessionToken}` },
-          cache: 'no-store',
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((meData) => {
-            if (meData?.user && Array.isArray(meData.subscriptions)) {
-              setDonorUser(meData.user as DonorUser);
-              setDonorSubscriptions(meData.subscriptions as DonorSubscription[]);
-            }
-          })
-          .catch(() => {});
+        void refreshAccount(donorSessionToken);
       }
 
       // Clear sensitive card inputs immediately after tokenization
@@ -761,9 +765,13 @@ export const DonatePage: React.FC<DonatePageProps> = ({
 
     setWompiLoading(true);
     try {
+      const checkoutHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (donorSessionToken) {
+        checkoutHeaders.Authorization = `Bearer ${donorSessionToken}`;
+      }
       const response = await fetch(`${WOMPI_API_BASE}/api/wompi/checkout`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: checkoutHeaders,
         body: JSON.stringify({
           amountCOP: effectiveAmountCOP,
           donorName: donorName.trim(),
@@ -1023,10 +1031,8 @@ export const DonatePage: React.FC<DonatePageProps> = ({
                     window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}#/dona`);
                   }
                 }}
-                onAuthChange={(token, nextUser, nextSubs) => {
-                  setDonorSessionToken(token);
-                  setDonorUser(nextUser);
-                  setDonorSubscriptions(nextSubs);
+                onAuthChange={(token, nextUser, nextSubs, snapshot) => {
+                  setAuthSession(token, nextUser, snapshot || { subscriptions: nextSubs });
                   if (nextUser) {
                     setDonorName(nextUser.fullName);
                     setDonorEmail(nextUser.email);

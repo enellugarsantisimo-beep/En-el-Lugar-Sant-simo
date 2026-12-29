@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { CHURCH_INFO } from '../../data/churchData';
 import { useLanguage } from '../../context/LanguageContext';
+import { useAuth } from '../../context/AuthContext';
 
 export type LifeGroupId = 'jovenes' | 'parejas' | 'mujeres' | 'hombres' | 'holy-kids';
 
@@ -221,6 +222,7 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
   onClose,
 }) => {
   const { lang, t } = useLanguage();
+  const { user, logActivity } = useAuth();
 
   // Shared fields (all 5 forms include Sector / Sede cercana + Barrio/Ubicación)
   const [fullName, setFullName] = useState('');
@@ -247,11 +249,11 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
   const whatsappLinkRef = useRef<HTMLAnchorElement>(null);
   const emailLinkRef = useRef<HTMLAnchorElement>(null);
 
-  // Reset fields cleanly whenever opening a different group form
+  // Reset fields cleanly whenever opening a different group form (prefill from logged-in user)
   useEffect(() => {
-    setFullName('');
-    setPhone('');
-    setEmail('');
+    setFullName(user?.fullName || '');
+    setPhone(user?.phone || '');
+    setEmail(user?.email || '');
     setLocationSector(groupId ? SECTOR_OPTIONS[groupId][0].value : 'Modelia / Salitre');
     setNeighborhood('');
     setModality('Presencial');
@@ -267,7 +269,7 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
     setChildAllergies('');
     setDeliveryMethod('whatsapp');
     setSubmitted(false);
-  }, [groupId]);
+  }, [groupId, user]);
 
   useEffect(() => {
     if (!groupId) return;
@@ -356,6 +358,16 @@ export const LifeGroupFormModal: React.FC<LifeGroupFormModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    void logActivity({
+      activityType: 'LIFE_GROUP',
+      title: lang === 'es' ? config.titleEs : config.titleEn,
+      detail: formattedMessage.replace(/\*/g, ''),
+      category: lang === 'es' ? config.subtitleEs : config.subtitleEn,
+      contactName: fullName.trim() || user?.fullName,
+      contactEmail: email.trim() || user?.email,
+      contactPhone: phone.trim() || user?.phone,
+      isConfidential: false,
+    });
     setSubmitted(true);
     if (deliveryMethod === 'email') {
       emailLinkRef.current?.click();

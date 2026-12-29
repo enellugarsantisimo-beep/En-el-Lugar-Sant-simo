@@ -10,7 +10,75 @@ export type PageId =
   | 'info'
   | 'sos'
   | 'tienda'
-  | 'dona';
+  | 'dona'
+  | 'cuenta';
+
+export interface UserOrderItem {
+  name: string;
+  variant: string;
+  qty: number;
+  unitPriceCOP: number;
+}
+
+export interface UserOrder {
+  id: number;
+  orderCode: string;
+  wompiReference: string | null;
+  txId: string | null;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  deliveryMethod: 'pickup' | 'bogota' | 'nacional';
+  shippingAddress: string | null;
+  shippingCity: string | null;
+  items: UserOrderItem[];
+  subtotalCOP: number;
+  shippingCOP: number;
+  totalCOP: number;
+  paymentMethod: 'WOMPI' | 'WHATSAPP';
+  status: 'PENDING' | 'APPROVED' | 'DECLINED' | 'VOIDED' | 'ERROR' | 'REQUESTED';
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface UserOneTimeDonation {
+  id: number;
+  reference: string;
+  txId: string | null;
+  donationType: string;
+  amountCOP: number;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string | null;
+  status: 'PENDING' | 'APPROVED' | 'DECLINED' | 'VOIDED' | 'ERROR';
+  paymentMethodType: string | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type UserActivityType =
+  | 'PRAYER_REQUEST'
+  | 'LIFE_GROUP'
+  | 'PASTORAL_CARE'
+  | 'SERVING'
+  | 'OTHER';
+
+export type UserActivityStatus = 'RECEIVED' | 'IN_REVIEW' | 'CONNECTED' | 'CLOSED';
+
+export interface UserActivity {
+  id: number;
+  activityType: UserActivityType;
+  title: string;
+  detail: string | null;
+  category: string | null;
+  status: UserActivityStatus;
+  contactName: string | null;
+  contactEmail: string | null;
+  contactPhone: string | null;
+  isConfidential: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
 
 export interface MeetingSchedule {
   id: string;

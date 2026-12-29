@@ -799,6 +799,79 @@ async function getReadyDbPool(): Promise<Pool | null> {
         await dbPool!.query(`ALTER TABLE wompi_subscriptions ADD COLUMN donor_user_id BIGINT UNSIGNED NULL`);
         await dbPool!.query(`ALTER TABLE wompi_subscriptions ADD KEY idx_donor_user_id (donor_user_id)`);
       }
+
+      // Unified site-wide user history tables (Store orders, one-time donations, prayer/groups/care activities)
+      await dbPool!.query(`
+        CREATE TABLE IF NOT EXISTS user_orders (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          user_id BIGINT UNSIGNED NULL,
+          order_code VARCHAR(40) NOT NULL,
+          wompi_reference VARCHAR(120) NULL,
+          tx_id VARCHAR(120) NULL,
+          customer_name VARCHAR(120) NOT NULL,
+          customer_email VARCHAR(160) NOT NULL,
+          customer_phone VARCHAR(40) NOT NULL,
+          delivery_method ENUM('pickup', 'bogota', 'nacional') NOT NULL DEFAULT 'pickup',
+          shipping_address VARCHAR(240) NULL,
+          shipping_city VARCHAR(80) NULL,
+          items_json TEXT NOT NULL,
+          subtotal_cop INT UNSIGNED NOT NULL DEFAULT 0,
+          shipping_cop INT UNSIGNED NOT NULL DEFAULT 0,
+          total_cop INT UNSIGNED NOT NULL DEFAULT 0,
+          payment_method ENUM('WOMPI', 'WHATSAPP') NOT NULL DEFAULT 'WHATSAPP',
+          status ENUM('PENDING', 'APPROVED', 'DECLINED', 'VOIDED', 'ERROR', 'REQUESTED') NOT NULL DEFAULT 'REQUESTED',
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uniq_order_wompi_ref (wompi_reference),
+          KEY idx_orders_user (user_id),
+          KEY idx_orders_email (customer_email),
+          KEY idx_orders_tx (tx_id),
+          KEY idx_orders_status (status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      await dbPool!.query(`
+        CREATE TABLE IF NOT EXISTS user_donations (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          user_id BIGINT UNSIGNED NULL,
+          reference VARCHAR(120) NOT NULL,
+          tx_id VARCHAR(120) NULL,
+          donation_type VARCHAR(60) NOT NULL DEFAULT 'Ofrenda',
+          amount_cop INT UNSIGNED NOT NULL,
+          customer_name VARCHAR(120) NOT NULL,
+          customer_email VARCHAR(160) NOT NULL,
+          customer_phone VARCHAR(40) NULL,
+          status ENUM('PENDING', 'APPROVED', 'DECLINED', 'VOIDED', 'ERROR') NOT NULL DEFAULT 'PENDING',
+          payment_method_type VARCHAR(40) NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uniq_donation_ref (reference),
+          KEY idx_donations_user (user_id),
+          KEY idx_donations_email (customer_email),
+          KEY idx_donations_tx (tx_id),
+          KEY idx_donations_status (status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      await dbPool!.query(`
+        CREATE TABLE IF NOT EXISTS user_activities (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          user_id BIGINT UNSIGNED NULL,
+          activity_type ENUM('PRAYER_REQUEST', 'LIFE_GROUP', 'PASTORAL_CARE', 'SERVING', 'OTHER') NOT NULL,
+          title VARCHAR(160) NOT NULL,
+          detail TEXT NULL,
+          category VARCHAR(80) NULL,
+          status ENUM('RECEIVED', 'IN_REVIEW', 'CONNECTED', 'CLOSED') NOT NULL DEFAULT 'RECEIVED',
+          contact_name VARCHAR(120) NULL,
+          contact_email VARCHAR(160) NULL,
+          contact_phone VARCHAR(40) NULL,
+          is_confidential TINYINT(1) NOT NULL DEFAULT 1,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_activities_user (user_id),
+          KEY idx_activities_email (contact_email),
+          KEY idx_activities_type (activity_type),
+          KEY idx_activities_status (status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
     })().catch((err) => {
       dbSchemaPromise = null;
       throw err;
@@ -1002,12 +1075,165 @@ async function getAuthenticatedDonor(req: express.Request): Promise<{ pool: Pool
 }
 
 async function linkUnassignedSubscriptionsToDonor(pool: Pool, userId: number, email: string): Promise<void> {
+  const normalizedEmail = email.toLowerCase();
   await pool.execute(
     `UPDATE wompi_subscriptions
      SET donor_user_id = ?
      WHERE donor_user_id IS NULL AND LOWER(customer_email) = ?`,
-    [userId, email.toLowerCase()]
+    [userId, normalizedEmail]
   );
+  await pool.execute(
+    `UPDATE user_orders
+     SET user_id = ?
+     WHERE user_id IS NULL AND LOWER(customer_email) = ?`,
+    [userId, normalizedEmail]
+  );
+  await pool.execute(
+    `UPDATE user_donations
+     SET user_id = ?
+     WHERE user_id IS NULL AND LOWER(customer_email) = ?`,
+    [userId, normalizedEmail]
+  );
+  await pool.execute(
+    `UPDATE user_activities
+     SET user_id = ?
+     WHERE user_id IS NULL AND contact_email IS NOT NULL AND LOWER(contact_email) = ?`,
+    [userId, normalizedEmail]
+  );
+}
+
+interface StoreOrderItemSnapshot {
+  name: string;
+  variant: string;
+  qty: number;
+  unitPriceCOP: number;
+}
+
+function normalizeTransactionStatus(rawStatus: string): 'PENDING' | 'APPROVED' | 'DECLINED' | 'VOIDED' | 'ERROR' {
+  const upper = rawStatus.trim().toUpperCase();
+  if (upper === 'APPROVED') return 'APPROVED';
+  if (upper === 'DECLINED') return 'DECLINED';
+  if (upper === 'VOIDED') return 'VOIDED';
+  if (upper === 'ERROR') return 'ERROR';
+  return 'PENDING';
+}
+
+function sanitizeOrderItems(rawItems: unknown): StoreOrderItemSnapshot[] {
+  if (!Array.isArray(rawItems)) return [];
+  const items: StoreOrderItemSnapshot[] = [];
+  for (const entry of rawItems.slice(0, 30)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 120) : '';
+    const variant = typeof obj.variant === 'string' ? obj.variant.trim().slice(0, 80) : '';
+    const qty = Number(obj.qty);
+    const unitPriceCOP = Number(obj.unitPriceCOP);
+    if (!name || !Number.isFinite(qty) || qty < 1 || qty > 100) continue;
+    items.push({
+      name,
+      variant: variant || 'Estándar',
+      qty: Math.floor(qty),
+      unitPriceCOP: Number.isFinite(unitPriceCOP) && unitPriceCOP >= 0 ? Math.round(unitPriceCOP) : 0,
+    });
+  }
+  return items;
+}
+
+async function fetchUserAccountSnapshot(pool: Pool, user: DonorUserRow) {
+  const emailLower = user.email.toLowerCase();
+  const [subscriptions, orderRows, donationRows, activityRows] = await Promise.all([
+    fetchDonorSubscriptionsWithCharges(pool, user),
+    pool.execute<RowDataPacket[]>(
+      `SELECT id, order_code, wompi_reference, tx_id, customer_name, customer_email, customer_phone,
+              delivery_method, shipping_address, shipping_city, items_json,
+              subtotal_cop, shipping_cop, total_cop, payment_method, status, created_at, updated_at
+       FROM user_orders
+       WHERE user_id = ? OR (user_id IS NULL AND LOWER(customer_email) = ?)
+       ORDER BY created_at DESC
+       LIMIT 50`,
+      [user.id, emailLower]
+    ),
+    pool.execute<RowDataPacket[]>(
+      `SELECT id, reference, tx_id, donation_type, amount_cop, customer_name, customer_email,
+              customer_phone, status, payment_method_type, created_at, updated_at
+       FROM user_donations
+       WHERE user_id = ? OR (user_id IS NULL AND LOWER(customer_email) = ?)
+       ORDER BY created_at DESC
+       LIMIT 50`,
+      [user.id, emailLower]
+    ),
+    pool.execute<RowDataPacket[]>(
+      `SELECT id, activity_type, title, detail, category, status, contact_name,
+              contact_email, contact_phone, is_confidential, created_at, updated_at
+       FROM user_activities
+       WHERE user_id = ? OR (user_id IS NULL AND contact_email IS NOT NULL AND LOWER(contact_email) = ?)
+       ORDER BY created_at DESC
+       LIMIT 50`,
+      [user.id, emailLower]
+    ),
+  ]);
+
+  const orders = orderRows[0].map((r) => {
+    let items: StoreOrderItemSnapshot[] = [];
+    try {
+      const parsed = JSON.parse(String(r.items_json || '[]'));
+      items = sanitizeOrderItems(parsed);
+    } catch {
+      items = [];
+    }
+    return {
+      id: Number(r.id),
+      orderCode: String(r.order_code),
+      wompiReference: r.wompi_reference ? String(r.wompi_reference) : null,
+      txId: r.tx_id ? String(r.tx_id) : null,
+      customerName: String(r.customer_name),
+      customerEmail: String(r.customer_email),
+      customerPhone: String(r.customer_phone),
+      deliveryMethod: String(r.delivery_method) as 'pickup' | 'bogota' | 'nacional',
+      shippingAddress: r.shipping_address ? String(r.shipping_address) : null,
+      shippingCity: r.shipping_city ? String(r.shipping_city) : null,
+      items,
+      subtotalCOP: Number(r.subtotal_cop || 0),
+      shippingCOP: Number(r.shipping_cop || 0),
+      totalCOP: Number(r.total_cop || 0),
+      paymentMethod: String(r.payment_method) as 'WOMPI' | 'WHATSAPP',
+      status: String(r.status) as 'PENDING' | 'APPROVED' | 'DECLINED' | 'VOIDED' | 'ERROR' | 'REQUESTED',
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  });
+
+  const donations = donationRows[0].map((r) => ({
+    id: Number(r.id),
+    reference: String(r.reference),
+    txId: r.tx_id ? String(r.tx_id) : null,
+    donationType: String(r.donation_type),
+    amountCOP: Number(r.amount_cop || 0),
+    customerName: String(r.customer_name),
+    customerEmail: String(r.customer_email),
+    customerPhone: r.customer_phone ? String(r.customer_phone) : null,
+    status: String(r.status) as 'PENDING' | 'APPROVED' | 'DECLINED' | 'VOIDED' | 'ERROR',
+    paymentMethodType: r.payment_method_type ? String(r.payment_method_type) : null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const activities = activityRows[0].map((r) => ({
+    id: Number(r.id),
+    activityType: String(r.activity_type) as 'PRAYER_REQUEST' | 'LIFE_GROUP' | 'PASTORAL_CARE' | 'SERVING' | 'OTHER',
+    title: String(r.title),
+    detail: r.detail ? String(r.detail) : null,
+    category: r.category ? String(r.category) : null,
+    status: String(r.status) as 'RECEIVED' | 'IN_REVIEW' | 'CONNECTED' | 'CLOSED',
+    contactName: r.contact_name ? String(r.contact_name) : null,
+    contactEmail: r.contact_email ? String(r.contact_email) : null,
+    contactPhone: r.contact_phone ? String(r.contact_phone) : null,
+    isConfidential: Boolean(r.is_confidential),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  return { subscriptions, orders, donations, activities };
 }
 
 async function fetchDonorSubscriptionsWithCharges(pool: Pool, user: DonorUserRow) {
@@ -1122,17 +1348,18 @@ function getAllowedCorsOrigin(originHeader: string | undefined): string | null {
   return null;
 }
 
-function buildSafeRedirectUrl(req: express.Request): string {
+function buildSafeRedirectUrl(req: express.Request, targetHash: 'dona' | 'tienda' | 'cuenta' = 'dona'): string {
+  const safeHash = targetHash === 'tienda' || targetHash === 'cuenta' ? targetHash : 'dona';
   const matchedOrigin = getAllowedCorsOrigin(req.get('origin'));
   if (matchedOrigin) {
-    return `${matchedOrigin}/#/dona`;
+    return `${matchedOrigin}/#/${safeHash}`;
   }
   const configuredAppUrl = (process.env.APP_URL || '').trim();
   if (configuredAppUrl && !configuredAppUrl.startsWith('MY_')) {
     try {
       const parsed = new URL(configuredAppUrl);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return `${parsed.origin}/#/dona`;
+        return `${parsed.origin}/#/${safeHash}`;
       }
     } catch {
       // Fallback below
@@ -1141,7 +1368,7 @@ function buildSafeRedirectUrl(req: express.Request): string {
   const forwardedProto = req.get('x-forwarded-proto')?.split(',')[0]?.trim();
   const protocol = forwardedProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
   const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || 'localhost:3000';
-  return `${protocol}://${host}/#/dona`;
+  return `${protocol}://${host}/#/${safeHash}`;
 }
 
 async function createWompiSourceTransaction(params: {
@@ -1297,12 +1524,12 @@ async function startServer() {
         [userId]
       );
       const user = userRows[0];
-      const subscriptions = await fetchDonorSubscriptionsWithCharges(pool, user);
+      const snapshot = await fetchUserAccountSnapshot(pool, user);
 
       return res.status(201).json({
         sessionToken,
         user: serializeDonorUser(user),
-        subscriptions,
+        ...snapshot,
       });
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -1360,12 +1587,12 @@ async function startServer() {
       );
       await linkUnassignedSubscriptionsToDonor(pool, Number(user.id), user.email);
       const sessionToken = await createDonorSession(pool, Number(user.id));
-      const subscriptions = await fetchDonorSubscriptionsWithCharges(pool, user);
+      const snapshot = await fetchUserAccountSnapshot(pool, user);
 
       return res.json({
         sessionToken,
         user: serializeDonorUser(user),
-        subscriptions,
+        ...snapshot,
       });
     } catch (err) {
       console.error('Donor login error:', err instanceof Error ? err.message : err);
@@ -1411,12 +1638,12 @@ async function startServer() {
       user.status = 'ACTIVE';
       user.unlinked_at = null;
       const sessionToken = await createDonorSession(pool, Number(user.id));
-      const subscriptions = await fetchDonorSubscriptionsWithCharges(pool, user);
+      const snapshot = await fetchUserAccountSnapshot(pool, user);
 
       return res.json({
         sessionToken,
         user: serializeDonorUser(user),
-        subscriptions,
+        ...snapshot,
       });
     } catch (err) {
       console.error('Donor reactivate error:', err instanceof Error ? err.message : err);
@@ -1445,10 +1672,10 @@ async function startServer() {
       if (!auth) {
         return res.status(401).json({ error: 'Sesión no válida o expirada.' });
       }
-      const subscriptions = await fetchDonorSubscriptionsWithCharges(auth.pool, auth.user);
+      const snapshot = await fetchUserAccountSnapshot(auth.pool, auth.user);
       return res.json({
         user: serializeDonorUser(auth.user),
-        subscriptions,
+        ...snapshot,
       });
     } catch (err) {
       console.error('Donor me error:', err instanceof Error ? err.message : err);
@@ -1490,14 +1717,34 @@ async function startServer() {
         [firstNames, lastNames, documentType, documentNumber, email, phone, auth.user.id]
       );
 
-      // Keep linked subscriptions aligned with the donor's updated name/email
+      // Keep linked subscriptions and records aligned with updated name/email
       const fullName = `${firstNames} ${lastNames}`.trim().slice(0, 120);
-      await auth.pool.execute(
-        `UPDATE wompi_subscriptions
-         SET customer_name = ?, customer_email = ?, donor_user_id = ?
-         WHERE donor_user_id = ? OR (donor_user_id IS NULL AND LOWER(customer_email) = ?)`,
-        [fullName, email, auth.user.id, auth.user.id, previousEmail]
-      );
+      await Promise.all([
+        auth.pool.execute(
+          `UPDATE wompi_subscriptions
+           SET customer_name = ?, customer_email = ?, donor_user_id = ?
+           WHERE donor_user_id = ? OR (donor_user_id IS NULL AND LOWER(customer_email) = ?)`,
+          [fullName, email, auth.user.id, auth.user.id, previousEmail]
+        ),
+        auth.pool.execute(
+          `UPDATE user_orders
+           SET customer_name = ?, customer_email = ?, user_id = ?
+           WHERE user_id = ? OR (user_id IS NULL AND LOWER(customer_email) = ?)`,
+          [fullName, email, auth.user.id, auth.user.id, previousEmail]
+        ),
+        auth.pool.execute(
+          `UPDATE user_donations
+           SET customer_name = ?, customer_email = ?, user_id = ?
+           WHERE user_id = ? OR (user_id IS NULL AND LOWER(customer_email) = ?)`,
+          [fullName, email, auth.user.id, auth.user.id, previousEmail]
+        ),
+        auth.pool.execute(
+          `UPDATE user_activities
+           SET contact_name = COALESCE(contact_name, ?), contact_email = ?, user_id = ?
+           WHERE user_id = ? OR (user_id IS NULL AND contact_email IS NOT NULL AND LOWER(contact_email) = ?)`,
+          [fullName, email, auth.user.id, auth.user.id, previousEmail]
+        ),
+      ]);
 
       const [updatedRows] = await auth.pool.execute<DonorUserRow[]>(
         `SELECT id, first_names, last_names, document_type, document_number,
@@ -1507,11 +1754,11 @@ async function startServer() {
         [auth.user.id]
       );
       const updatedUser = updatedRows[0];
-      const subscriptions = await fetchDonorSubscriptionsWithCharges(auth.pool, updatedUser);
+      const snapshot = await fetchUserAccountSnapshot(auth.pool, updatedUser);
 
       return res.json({
         user: serializeDonorUser(updatedUser),
-        subscriptions,
+        ...snapshot,
       });
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -1833,6 +2080,138 @@ async function startServer() {
     } catch (err) {
       console.error('Donor unlink account error:', err instanceof Error ? err.message : err);
       return res.status(500).json({ error: 'No fue posible desvincular tu cuenta.' });
+    }
+  });
+
+  // Persist WhatsApp store orders into MySQL (linked to authenticated user if logged in)
+  app.post('/api/orders', async (req, res) => {
+    const ipKey = `orders:${req.ip || 'unknown'}`;
+    if (!checkAuthRateLimit(ipKey, 30, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Demasiadas solicitudes de pedido. Intenta en unos minutos.' });
+    }
+    if (!getDbConfig()) {
+      return res.json({ persisted: false, dbConfigured: false });
+    }
+
+    const body = req.body ?? {};
+    const orderCode =
+      typeof body.orderCode === 'string' && /^#?[A-Z0-9-]{4,30}$/i.test(body.orderCode.trim())
+        ? body.orderCode.trim().slice(0, 40)
+        : `#EELS-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const customerName = typeof body.customerName === 'string' ? body.customerName.trim().slice(0, 120) : '';
+    const customerEmail = typeof body.customerEmail === 'string' ? body.customerEmail.trim().toLowerCase().slice(0, 160) : '';
+    const customerPhone = typeof body.customerPhone === 'string' ? body.customerPhone.replace(/[^\d+\-\s]/g, '').trim().slice(0, 40) : '';
+    const rawDelivery = typeof body.deliveryMethod === 'string' ? body.deliveryMethod.trim() : 'pickup';
+    const deliveryMethod: 'pickup' | 'bogota' | 'nacional' =
+      rawDelivery === 'bogota' || rawDelivery === 'nacional' ? rawDelivery : 'pickup';
+    const shippingAddress = typeof body.shippingAddress === 'string' ? body.shippingAddress.trim().slice(0, 240) : null;
+    const shippingCity = typeof body.shippingCity === 'string' ? body.shippingCity.trim().slice(0, 80) : null;
+    const items = sanitizeOrderItems(body.items);
+    const subtotalCOP = Math.max(0, Math.round(Number(body.subtotalCOP) || 0));
+    const shippingCOP = Math.max(0, Math.round(Number(body.shippingCOP) || 0));
+    const totalCOP = Math.max(0, Math.round(Number(body.totalCOP) || 0));
+
+    if (customerName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail) || items.length === 0) {
+      return res.status(400).json({ error: 'Datos de pedido incompletos.' });
+    }
+
+    try {
+      const auth = await getAuthenticatedDonor(req);
+      const pool = auth?.pool ?? (await getReadyDbPool());
+      if (!pool) return res.json({ persisted: false, dbConfigured: false });
+
+      const userId = auth ? Number(auth.user.id) : null;
+      await pool.execute(
+        `INSERT INTO user_orders
+          (user_id, order_code, wompi_reference, customer_name, customer_email, customer_phone,
+           delivery_method, shipping_address, shipping_city, items_json,
+           subtotal_cop, shipping_cop, total_cop, payment_method, status)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WHATSAPP', 'REQUESTED')`,
+        [
+          userId,
+          orderCode,
+          customerName,
+          customerEmail,
+          customerPhone,
+          deliveryMethod,
+          shippingAddress,
+          shippingCity,
+          JSON.stringify(items),
+          subtotalCOP,
+          shippingCOP,
+          totalCOP,
+        ]
+      );
+      return res.status(201).json({ persisted: true, orderCode, linkedToUser: Boolean(userId) });
+    } catch (err) {
+      console.error('Persist order error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible registrar el pedido.' });
+    }
+  });
+
+  // Persist church activities (Prayer requests, S.O.S pastoral care, Life Groups, Serving)
+  const ALLOWED_ACTIVITY_TYPES = new Set(['PRAYER_REQUEST', 'LIFE_GROUP', 'PASTORAL_CARE', 'SERVING', 'OTHER']);
+  app.post('/api/account/activities', async (req, res) => {
+    const ipKey = `activities:${req.ip || 'unknown'}`;
+    if (!checkAuthRateLimit(ipKey, 40, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Demasiadas solicitudes. Intenta en unos minutos.' });
+    }
+    if (!getDbConfig()) {
+      return res.json({ persisted: false, dbConfigured: false });
+    }
+
+    const body = req.body ?? {};
+    const rawType = typeof body.activityType === 'string' ? body.activityType.trim().toUpperCase() : '';
+    const activityType = ALLOWED_ACTIVITY_TYPES.has(rawType) ? rawType : 'OTHER';
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 160) : '';
+    const detail = typeof body.detail === 'string' ? body.detail.trim().slice(0, 2000) : null;
+    const category = typeof body.category === 'string' ? body.category.trim().slice(0, 80) : null;
+    const contactName = typeof body.contactName === 'string' ? body.contactName.trim().slice(0, 120) : null;
+    const rawEmail = typeof body.contactEmail === 'string' ? body.contactEmail.trim().toLowerCase().slice(0, 160) : '';
+    const contactEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : null;
+    const contactPhone = typeof body.contactPhone === 'string' ? body.contactPhone.replace(/[^\d+\-\s]/g, '').trim().slice(0, 40) : null;
+    const isConfidential = body.isConfidential === false ? 0 : 1;
+
+    if (title.length < 2) {
+      return res.status(400).json({ error: 'Título de actividad requerido.' });
+    }
+
+    try {
+      const auth = await getAuthenticatedDonor(req);
+      const pool = auth?.pool ?? (await getReadyDbPool());
+      if (!pool) return res.json({ persisted: false, dbConfigured: false });
+
+      const userId = auth ? Number(auth.user.id) : null;
+      const finalEmail = contactEmail || (auth ? auth.user.email.toLowerCase() : null);
+      const finalName = contactName || (auth ? `${auth.user.first_names} ${auth.user.last_names}`.trim().slice(0, 120) : null);
+      const finalPhone = contactPhone || (auth ? auth.user.phone : null);
+
+      const [insertRes] = await pool.execute<ResultSetHeader>(
+        `INSERT INTO user_activities
+          (user_id, activity_type, title, detail, category, status,
+           contact_name, contact_email, contact_phone, is_confidential)
+         VALUES (?, ?, ?, ?, ?, 'RECEIVED', ?, ?, ?, ?)`,
+        [
+          userId,
+          activityType,
+          title,
+          detail,
+          category,
+          finalName,
+          finalEmail,
+          finalPhone,
+          isConfidential,
+        ]
+      );
+
+      return res.status(201).json({
+        persisted: true,
+        id: insertRes.insertId,
+        linkedToUser: Boolean(userId),
+      });
+    } catch (err) {
+      console.error('Persist activity error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible registrar la solicitud.' });
     }
   });
 
@@ -3219,8 +3598,8 @@ async function startServer() {
     }
   });
 
-  app.post('/api/wompi/checkout', (req, res) => {
-    const { amountCOP, donorName, donorEmail, donorPhone, donationType } = req.body ?? {};
+  app.post('/api/wompi/checkout', async (req, res) => {
+    const { amountCOP, donorName, donorEmail, donorPhone, donationType, storeOrder } = req.body ?? {};
 
     const parsedAmount = Number(amountCOP);
     if (!Number.isFinite(parsedAmount) || !Number.isInteger(parsedAmount) || parsedAmount < 1500 || parsedAmount > 500000000) {
@@ -3268,9 +3647,71 @@ async function startServer() {
       });
     }
 
+    // Best-effort persistence in MySQL (linked to authenticated user if Bearer token is present)
+    if (getDbConfig()) {
+      try {
+        const auth = await getAuthenticatedDonor(req);
+        const pool = auth?.pool ?? (await getReadyDbPool());
+        if (pool) {
+          const userId = auth ? Number(auth.user.id) : null;
+          if (cleanType === 'Tienda') {
+            const ord = storeOrder && typeof storeOrder === 'object' ? (storeOrder as Record<string, unknown>) : {};
+            const items = sanitizeOrderItems(ord.items);
+            const rawDelivery = typeof ord.deliveryMethod === 'string' ? ord.deliveryMethod.trim() : 'pickup';
+            const deliveryMethod: 'pickup' | 'bogota' | 'nacional' =
+              rawDelivery === 'bogota' || rawDelivery === 'nacional' ? rawDelivery : 'pickup';
+            const shippingAddress = typeof ord.shippingAddress === 'string' ? ord.shippingAddress.trim().slice(0, 240) : null;
+            const shippingCity = typeof ord.shippingCity === 'string' ? ord.shippingCity.trim().slice(0, 80) : null;
+            const subtotalCOP = Math.max(0, Math.round(Number(ord.subtotalCOP) || parsedAmount));
+            const shippingCOP = Math.max(0, Math.round(Number(ord.shippingCOP) || 0));
+            const orderCode = `#EELS-${reference.slice(-6)}`;
+            await pool.execute(
+              `INSERT INTO user_orders
+                (user_id, order_code, wompi_reference, customer_name, customer_email, customer_phone,
+                 delivery_method, shipping_address, shipping_city, items_json,
+                 subtotal_cop, shipping_cop, total_cop, payment_method, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WOMPI', 'PENDING')`,
+              [
+                userId,
+                orderCode,
+                reference,
+                cleanName,
+                cleanEmail.toLowerCase(),
+                cleanPhone,
+                deliveryMethod,
+                shippingAddress,
+                shippingCity,
+                JSON.stringify(items),
+                subtotalCOP,
+                shippingCOP,
+                parsedAmount,
+              ]
+            );
+          } else {
+            await pool.execute(
+              `INSERT INTO user_donations
+                (user_id, reference, donation_type, amount_cop, customer_name, customer_email, customer_phone, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+              [
+                userId,
+                reference,
+                cleanType,
+                parsedAmount,
+                cleanName,
+                cleanEmail.toLowerCase(),
+                cleanPhone || null,
+              ]
+            );
+          }
+        }
+      } catch (dbErr) {
+        console.error('Checkout DB record failed:', dbErr instanceof Error ? dbErr.message : dbErr);
+      }
+    }
+
     const signaturePayload = `${reference}${amountInCents}${currency}${cfg.integritySecret}`;
     const integritySignature = crypto.createHash('sha256').update(signaturePayload).digest('hex');
-    const redirectUrl = buildSafeRedirectUrl(req);
+    const redirectUrl = buildSafeRedirectUrl(req, cleanType === 'Tienda' ? 'tienda' : 'dona');
 
     const checkoutParams = new URLSearchParams({
       'public-key': cfg.publicKey,
@@ -3330,6 +3771,32 @@ async function startServer() {
       if (!tx) {
         return res.status(404).json({ error: 'Transacción no encontrada.' });
       }
+
+      // Sync verified transaction status into user_orders / user_donations when MySQL is configured
+      if (getDbConfig() && tx.reference && tx.status) {
+        const normStatus = normalizeTransactionStatus(String(tx.status));
+        const txIdSafe = tx.id ? String(tx.id).slice(0, 120) : null;
+        const refSafe = String(tx.reference).slice(0, 120);
+        const methodSafe = tx.payment_method_type ? String(tx.payment_method_type).slice(0, 40) : null;
+        getReadyDbPool()
+          .then(async (pool) => {
+            if (!pool) return;
+            await Promise.all([
+              pool.execute(
+                `UPDATE user_orders SET status = ?, tx_id = COALESCE(?, tx_id) WHERE wompi_reference = ?`,
+                [normStatus, txIdSafe, refSafe]
+              ),
+              pool.execute(
+                `UPDATE user_donations
+                 SET status = ?, tx_id = COALESCE(?, tx_id), payment_method_type = COALESCE(?, payment_method_type)
+                 WHERE reference = ?`,
+                [normStatus, txIdSafe, methodSafe, refSafe]
+              ),
+            ]);
+          })
+          .catch(() => {});
+      }
+
       return res.json({
         id: tx.id,
         status: tx.status,
@@ -3407,6 +3874,23 @@ async function startServer() {
                WHERE tx_id = ?`,
               [txStatus, txMessage, failureCat, txId]
             );
+            const txRef = typeof tx?.reference === 'string' ? tx.reference.trim().slice(0, 120) : '';
+            const txMethod = typeof tx?.payment_method_type === 'string' ? tx.payment_method_type.trim().slice(0, 40) : null;
+            if (txRef) {
+              const normStatus = normalizeTransactionStatus(txStatus);
+              await Promise.all([
+                pool.execute(
+                  `UPDATE user_orders SET status = ?, tx_id = ? WHERE wompi_reference = ?`,
+                  [normStatus, txId, txRef]
+                ),
+                pool.execute(
+                  `UPDATE user_donations
+                   SET status = ?, tx_id = ?, payment_method_type = COALESCE(?, payment_method_type)
+                   WHERE reference = ?`,
+                  [normStatus, txId, txMethod, txRef]
+                ),
+              ]);
+            }
             if (!isFailure) {
               await pool.execute(
                 `UPDATE wompi_subscriptions

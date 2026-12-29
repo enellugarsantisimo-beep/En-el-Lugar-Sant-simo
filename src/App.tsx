@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { PageId } from './types';
 import { LanguageProvider } from './context/LanguageContext';
+import { AuthProvider } from './context/AuthContext';
 import { CartProvider } from './context/CartContext';
 import { Navbar } from './components/layout/Navbar';
 import { Footer } from './components/layout/Footer';
@@ -15,6 +16,7 @@ import { EventsInfoPage } from './pages/EventsInfoPage';
 import { ContactCarePage } from './pages/ContactCarePage';
 import { StorePage } from './pages/StorePage';
 import { DonatePage } from './pages/DonatePage';
+import { AccountPage } from './pages/AccountPage';
 
 function AppContent() {
   const getPageFromHash = (): PageId => {
@@ -52,6 +54,12 @@ function AppContent() {
       case 'donaciones':
       case 'donate':
         return 'dona';
+      case 'cuenta':
+      case 'mi-cuenta':
+      case 'perfil':
+      case 'usuario':
+      case 'account':
+        return 'cuenta';
       case 'nosotros':
       case 'inicio':
       default:
@@ -62,15 +70,23 @@ function AppContent() {
   const [currentPage, setCurrentPage] = useState<PageId>(getPageFromHash);
   const [isPrayerModalOpen, setIsPrayerModalOpen] = useState(false);
 
-  // Sync hash routing on popstate / hashchange
+  // Sync hash routing on popstate / hashchange and open Mi Cuenta when a resetToken link is opened
   useEffect(() => {
-    const handleHashChange = () => {
+    const syncRoute = () => {
       const page = getPageFromHash();
+      const hasResetToken =
+        window.location.search.includes('resetToken=') ||
+        window.location.hash.includes('resetToken=');
+      if (hasResetToken && page !== 'dona') {
+        setCurrentPage('cuenta');
+        return;
+      }
       setCurrentPage(page);
     };
 
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
+    syncRoute();
+    window.addEventListener('hashchange', syncRoute);
+    return () => window.removeEventListener('hashchange', syncRoute);
   }, []);
 
   const handleNavigate = (page: PageId) => {
@@ -139,6 +155,13 @@ function AppContent() {
             onOpenPrayerModal={() => setIsPrayerModalOpen(true)}
           />
         );
+      case 'cuenta':
+        return (
+          <AccountPage
+            onNavigate={handleNavigate}
+            onOpenPrayerModal={() => setIsPrayerModalOpen(true)}
+          />
+        );
       case 'nosotros':
       default:
         return (
@@ -188,9 +211,11 @@ function AppContent() {
 export default function App() {
   return (
     <LanguageProvider>
-      <CartProvider>
-        <AppContent />
-      </CartProvider>
+      <AuthProvider>
+        <CartProvider>
+          <AppContent />
+        </CartProvider>
+      </AuthProvider>
     </LanguageProvider>
   );
 }

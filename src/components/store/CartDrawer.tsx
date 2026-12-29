@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useCart } from '../../context/CartContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { useAuth } from '../../context/AuthContext';
 import { CHURCH_INFO } from '../../data/churchData';
 import { DELIVERY_OPTIONS, formatCOP } from '../../data/storeData';
 
@@ -27,6 +28,7 @@ interface ConfirmedOrder {
 
 export const CartDrawer: React.FC = () => {
   const { lang, t } = useLanguage();
+  const { user, sessionToken, refreshAccount } = useAuth();
   const {
     items,
     totalItems,
@@ -56,6 +58,14 @@ export const CartDrawer: React.FC = () => {
     () => DELIVERY_OPTIONS.find((d) => d.id === deliveryMethod) ?? DELIVERY_OPTIONS[0],
     [deliveryMethod]
   );
+
+  useEffect(() => {
+    if (user) {
+      setCustomerName((prev) => prev || user.fullName);
+      setCustomerEmail((prev) => prev || user.email);
+      setCustomerPhone((prev) => prev || user.phone);
+    }
+  }, [user]);
 
   useEffect(() => {
     if (!isDrawerOpen) return;
@@ -138,15 +148,32 @@ export const CartDrawer: React.FC = () => {
     setIsSubmitting(true);
     setFormError(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (sessionToken) {
+        headers.Authorization = `Bearer ${sessionToken}`;
+      }
       const res = await fetch('/api/wompi/checkout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           amountCOP: Math.round(totalCOP),
           donorName: customerName.trim(),
           donorEmail: customerEmail.trim(),
           donorPhone: customerPhone.trim(),
           donationType: 'Tienda',
+          storeOrder: {
+            deliveryMethod,
+            shippingAddress: activeDelivery.requiresAddress ? shippingAddress.trim() : null,
+            shippingCity: activeDelivery.requiresAddress ? shippingCity.trim() : null,
+            subtotalCOP: Math.round(subtotalCOP),
+            shippingCOP: Math.round(shippingCostCOP),
+            items: items.map((it) => ({
+              name: it.nameEs,
+              variant: it.variantLabelEs,
+              qty: it.quantity,
+              unitPriceCOP: Math.round(it.unitPriceCOP),
+            })),
+          },
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -203,6 +230,40 @@ export const CartDrawer: React.FC = () => {
     if (!validateCustomer()) return;
     const orderCode = `#EELS-${Math.floor(1000 + Math.random() * 9000)}`;
     const whatsappUrl = buildWhatsAppOrderUrl(orderCode);
+    const snapshotItems = items.map((it) => ({
+      name: it.nameEs,
+      variant: it.variantLabelEs,
+      qty: it.quantity,
+      unitPriceCOP: Math.round(it.unitPriceCOP),
+    }));
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (sessionToken) {
+      headers.Authorization = `Bearer ${sessionToken}`;
+    }
+    void fetch('/api/orders', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        orderCode,
+        customerName: customerName.trim(),
+        customerEmail: customerEmail.trim(),
+        customerPhone: customerPhone.trim(),
+        deliveryMethod,
+        shippingAddress: activeDelivery.requiresAddress ? shippingAddress.trim() : null,
+        shippingCity: activeDelivery.requiresAddress ? shippingCity.trim() : null,
+        subtotalCOP: Math.round(subtotalCOP),
+        shippingCOP: Math.round(shippingCostCOP),
+        totalCOP: Math.round(totalCOP),
+        items: snapshotItems,
+      }),
+    })
+      .then((r) => {
+        if (r.ok && sessionToken) {
+          void refreshAccount(sessionToken);
+        }
+      })
+      .catch(() => {});
+
     setConfirmedOrder({
       orderCode,
       customerName: customerName.trim(),

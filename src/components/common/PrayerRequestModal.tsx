@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Check, Heart, Shield, Lock, Send, MessageCircle } from 'lucide-react';
 import { SOS_SECTION_DATA } from '../../data/churchData';
 import { useLanguage } from '../../context/LanguageContext';
+import { useAuth } from '../../context/AuthContext';
 
 interface PrayerRequestModalProps {
   isOpen: boolean;
@@ -13,6 +14,7 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
   onClose,
 }) => {
   const { t } = useLanguage();
+  const { user, logActivity } = useAuth();
   const [name, setName] = useState('');
   const [contact, setContact] = useState('');
   const [category, setCategory] = useState<'Salud' | 'Familia' | 'Finanzas' | 'Espiritual' | 'Paz / Ansiedad' | 'Agradecimiento'>('Salud');
@@ -21,10 +23,34 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
   const [wantFollowUp, setWantFollowUp] = useState(true);
   const [submitted, setSubmitted] = useState(false);
 
+  useEffect(() => {
+    if (isOpen && user) {
+      setName((prev) => prev || user.fullName);
+      setContact((prev) => prev || user.phone || user.email);
+    }
+  }, [isOpen, user]);
+
   if (!isOpen) return null;
+
+  const recordPrayerActivity = () => {
+    if (!requestText.trim()) return;
+    const contactVal = contact.trim();
+    const isEmail = contactVal.includes('@');
+    void logActivity({
+      activityType: 'PRAYER_REQUEST',
+      title: `${t('Petición de oración', 'Prayer request')} · ${category}`,
+      detail: requestText.trim(),
+      category,
+      contactName: name.trim() || user?.fullName || t('Anónimo', 'Anonymous'),
+      contactEmail: isEmail ? contactVal : user?.email,
+      contactPhone: !isEmail && contactVal ? contactVal : user?.phone,
+      isConfidential,
+    });
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    recordPrayerActivity();
     setSubmitted(true);
   };
 
@@ -229,7 +255,10 @@ export const PrayerRequestModal: React.FC<PrayerRequestModalProps> = ({
                 href={prayerWhatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={() => setSubmitted(true)}
+                onClick={() => {
+                  recordPrayerActivity();
+                  setSubmitted(true);
+                }}
                 className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2"
               >
                 <MessageCircle className="w-4 h-4" />
