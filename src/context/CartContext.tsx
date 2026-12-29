@@ -3,6 +3,7 @@ import {
   CartItem,
   DELIVERY_OPTIONS,
   DeliveryMethodId,
+  STORE_PRODUCTS,
   StoreProduct,
   StoreProductVariant,
 } from '../data/storeData';
@@ -35,9 +36,13 @@ interface CartContextValue {
   recentlyAddedLabel: string | null;
   inventoryMap: Record<string, StoreInventoryItem>;
   inventoryLoaded: boolean;
+  customProductIds: string[];
+  allProducts: StoreProduct[];
   refreshInventory: () => Promise<void>;
+  refreshCatalog: () => Promise<void>;
   getStockItem: (productId: string) => StoreInventoryItem | undefined;
   getMaxQtyForProduct: (productId: string) => number;
+  getEffectivePriceCOP: (product: StoreProduct) => number;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
@@ -84,6 +89,76 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [recentlyAddedLabel, setRecentlyAddedLabel] = useState<string | null>(null);
   const [inventoryMap, setInventoryMap] = useState<Record<string, StoreInventoryItem>>({});
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
+  const [customProducts, setCustomProducts] = useState<StoreProduct[]>([]);
+
+  const mapCustomProduct = useCallback((raw: Record<string, unknown>): StoreProduct | null => {
+    const productId = typeof raw.productId === 'string' ? raw.productId.trim() : '';
+    const nameEs = typeof raw.nameEs === 'string' ? raw.nameEs.trim() : '';
+    if (!productId || !nameEs) return null;
+    const cat = String(raw.category || 'hogar');
+    const safeCat: StoreProduct['category'] =
+      cat === 'libros' || cat === 'hogar' || cat === 'vestuario' || cat === 'papeleria'
+        ? cat
+        : 'hogar';
+    const catLabels: Record<StoreProduct['category'], { es: string; en: string }> = {
+      libros: { es: 'Libros', en: 'Books' },
+      hogar: { es: 'Hogar', en: 'Home' },
+      vestuario: { es: 'Vestuario', en: 'Apparel' },
+      papeleria: { es: 'Papelería', en: 'Stationery' },
+    };
+    const rawVariants = Array.isArray(raw.variants) ? raw.variants : [];
+    const variants: StoreProductVariant[] =
+      rawVariants.length > 0
+        ? rawVariants.map((v: unknown, idx: number) => {
+            const obj = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+            const label = typeof obj.labelEs === 'string' ? obj.labelEs.trim() : `Opción ${idx + 1}`;
+            return {
+              id: typeof obj.id === 'string' ? obj.id : `opt-${idx + 1}`,
+              labelEs: label,
+              labelEn: typeof obj.labelEn === 'string' ? obj.labelEn.trim() : label,
+            };
+          })
+        : [{ id: 'estandar', labelEs: 'Estándar', labelEn: 'Standard' }];
+    const priceCOP = Math.max(0, Math.round(Number(raw.priceCOP) || 0));
+    const subtitleEs = typeof raw.subtitleEs === 'string' && raw.subtitleEs.trim()
+      ? raw.subtitleEs.trim()
+      : 'Producto oficial';
+    const descriptionEs = typeof raw.descriptionEs === 'string' && raw.descriptionEs.trim()
+      ? raw.descriptionEs.trim()
+      : `Producto oficial ${nameEs} de la Tienda En el Lugar Santísimo.`;
+    const imageUrl = typeof raw.imageUrl === 'string' ? raw.imageUrl.trim() : '';
+
+    return {
+      id: productId,
+      slug: productId,
+      category: safeCat,
+      categoryLabelEs: catLabels[safeCat].es,
+      categoryLabelEn: catLabels[safeCat].en,
+      nameEs,
+      nameEn: typeof raw.nameEn === 'string' && raw.nameEn.trim() ? raw.nameEn.trim() : nameEs,
+      subtitleEs,
+      subtitleEn: subtitleEs,
+      descriptionEs,
+      descriptionEn: descriptionEs,
+      priceCOP,
+      image: imageUrl,
+      imageFit: 'cover',
+      imageBackdropClass: 'bg-[#f0f6fd]',
+      imageAltEs: nameEs,
+      imageAltEn: nameEs,
+      availabilityEs: 'Disponible',
+      availabilityEn: 'In stock',
+      detailsEs: [
+        'Agregado desde la administración de la Tienda',
+        'Disponible para retiro en sede o envío con Interrapidísimo',
+      ],
+      detailsEn: [
+        'Added from Store administration',
+        'Available for pickup or Interrapidísimo shipping',
+      ],
+      variants,
+    };
+  }, []);
 
   const refreshInventory = useCallback(async () => {
     try {
@@ -106,9 +181,41 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  const refreshCustomProducts = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/store/products`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => ({}))) as {
+        products?: Array<Record<string, unknown>>;
+      };
+      if (Array.isArray(data.products)) {
+        const mapped = data.products
+          .map(mapCustomProduct)
+          .filter((p): p is StoreProduct => Boolean(p));
+        setCustomProducts(mapped);
+      }
+    } catch {
+      // Keep existing custom products
+    }
+  }, [mapCustomProduct]);
+
+  const refreshCatalog = useCallback(async () => {
+    await Promise.all([refreshInventory(), refreshCustomProducts()]);
+  }, [refreshInventory, refreshCustomProducts]);
+
   useEffect(() => {
-    void refreshInventory();
-  }, [refreshInventory]);
+    void refreshCatalog();
+  }, [refreshCatalog]);
+
+  const allProducts = useMemo(
+    () => [...STORE_PRODUCTS, ...customProducts],
+    [customProducts]
+  );
+
+  const customProductIds = useMemo(
+    () => customProducts.map((p) => p.id),
+    [customProducts]
+  );
 
   const getStockItem = useCallback(
     (productId: string) => inventoryMap[productId],
@@ -120,6 +227,15 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const stock = inventoryMap[productId];
       if (!stock) return 50;
       return Math.max(0, stock.stockAvailable);
+    },
+    [inventoryMap]
+  );
+
+  const getEffectivePriceCOP = useCallback(
+    (product: StoreProduct) => {
+      const stock = inventoryMap[product.id];
+      if (stock && stock.unitPriceCOP >= 1500) return stock.unitPriceCOP;
+      return product.priceCOP;
     },
     [inventoryMap]
   );
@@ -151,7 +267,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const safeQty = Math.max(1, Math.min(maxAllowed, Math.floor(quantity)));
       const key = `${product.id}::${variant.id}`;
-      const unitPriceCOP = product.priceCOP + (variant.priceDeltaCOP ?? 0);
+      const basePrice = stock && stock.unitPriceCOP >= 1500 ? stock.unitPriceCOP : product.priceCOP;
+      const unitPriceCOP = basePrice + (variant.priceDeltaCOP ?? 0);
 
       setItems((prev) => {
         const currentProductQty = prev
@@ -273,9 +390,13 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       recentlyAddedLabel,
       inventoryMap,
       inventoryLoaded,
+      customProductIds,
+      allProducts,
       refreshInventory,
+      refreshCatalog,
       getStockItem,
       getMaxQtyForProduct,
+      getEffectivePriceCOP,
     }),
     [
       items,
@@ -293,9 +414,13 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       recentlyAddedLabel,
       inventoryMap,
       inventoryLoaded,
+      customProductIds,
+      allProducts,
       refreshInventory,
+      refreshCatalog,
       getStockItem,
       getMaxQtyForProduct,
+      getEffectivePriceCOP,
     ]
   );
 

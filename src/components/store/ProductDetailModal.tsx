@@ -11,7 +11,7 @@ interface ProductDetailModalProps {
 
 export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product, onClose }) => {
   const { lang, t } = useLanguage();
-  const { addItem, getStockItem, getMaxQtyForProduct } = useCart();
+  const { addItem, getStockItem, getMaxQtyForProduct, getEffectivePriceCOP } = useCart();
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [quantity, setQuantity] = useState(1);
   const [imageError, setImageError] = useState(false);
@@ -39,7 +39,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
 
   const activeVariant =
     product.variants.find((v) => v.id === selectedVariantId) ?? product.variants[0];
-  const unitPrice = product.priceCOP + (activeVariant?.priceDeltaCOP ?? 0);
+  const unitPrice = getEffectivePriceCOP(product) + (activeVariant?.priceDeltaCOP ?? 0);
   const name = lang === 'es' ? product.nameEs : product.nameEn;
   const category = lang === 'es' ? product.categoryLabelEs : product.categoryLabelEn;
   const stockItem = getStockItem(product.id);
@@ -95,7 +95,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
             product.imageBackdropClass ?? 'bg-[#f1f4f7]'
           } ${product.imageFit === 'contain' ? 'p-8 sm:p-10' : ''}`}
         >
-          {!imageError ? (
+          {product.image && !imageError ? (
             <img
               src={product.image}
               alt={lang === 'es' ? product.imageAltEs : product.imageAltEn}

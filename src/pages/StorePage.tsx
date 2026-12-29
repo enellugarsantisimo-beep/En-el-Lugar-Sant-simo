@@ -3,7 +3,6 @@ import { PageId } from '../types';
 import { CHURCH_INFO, INFO_SECTION_DATA } from '../data/churchData';
 import {
   STORE_CATEGORIES,
-  STORE_PRODUCTS,
   StoreCategoryId,
   StoreProduct,
   formatCOP,
@@ -38,9 +37,11 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
     totalItems,
     openDrawer,
     recentlyAddedLabel,
+    allProducts,
     getStockItem,
     getMaxQtyForProduct,
-    refreshInventory,
+    getEffectivePriceCOP,
+    refreshCatalog,
   } = useCart();
 
   const [heroSlide, setHeroSlide] = useState<0 | 1 | 2>(0);
@@ -61,18 +62,18 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
   }, [isHeroHovered]);
 
   const { heroBanners, pastorBio, bookShowcase, seriesReflection } = INFO_SECTION_DATA;
-  const featuredBook = STORE_PRODUCTS[0];
+  const featuredBook = allProducts[0];
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return STORE_PRODUCTS.filter((p) => {
+    return allProducts.filter((p) => {
       const matchesCategory = selectedCategory === 'todos' || p.category === selectedCategory;
       if (!matchesCategory) return false;
       if (!q) return true;
       const haystack = `${p.nameEs} ${p.nameEn} ${p.subtitleEs} ${p.categoryLabelEs} ${p.descriptionEs}`.toLowerCase();
       return haystack.includes(q);
     });
-  }, [selectedCategory, searchQuery]);
+  }, [allProducts, selectedCategory, searchQuery]);
 
   const handleQuickAdd = (product: StoreProduct, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -191,7 +192,9 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
                         <ShoppingBag className="w-4 h-4" />
                         <span>
                           {t('Agregar libro', 'Add book')} ·{' '}
-                          <span className="tabular-nums">{formatCOP(featuredBook.priceCOP)}</span>
+                          <span className="tabular-nums">
+                            {formatCOP(getEffectivePriceCOP(featuredBook))}
+                          </span>
                         </span>
                       </>
                     )}
@@ -452,7 +455,7 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
                       product.imageBackdropClass ?? 'bg-[#f1f4f7]'
                     } ${product.imageFit === 'contain' ? 'p-5' : ''}`}
                   >
-                    {!failedImages[product.id] ? (
+                    {product.image && !failedImages[product.id] ? (
                       <img
                         src={product.image}
                         alt={lang === 'es' ? product.imageAltEs : product.imageAltEn}
@@ -512,7 +515,7 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
                     <div className="mt-auto pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <span className="text-base font-bold text-slate-900 tabular-nums block">
-                          {formatCOP(product.priceCOP)}
+                          {formatCOP(getEffectivePriceCOP(product))}
                         </span>
                         <span className="text-[11px] text-slate-500 block">
                           {product.variants.length}{' '}
@@ -631,7 +634,7 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
       <StoreAdminPanel
         isOpen={isAdminOpen}
         onClose={() => setIsAdminOpen(false)}
-        onInventorySynced={refreshInventory}
+        onInventorySynced={refreshCatalog}
       />
     </div>
   );

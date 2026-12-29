@@ -15,6 +15,8 @@ import {
   ShieldCheck,
   Sparkles,
   Save,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -24,6 +26,7 @@ import type {
   UserOrder,
 } from '../../types';
 import {
+  GoogleSheetsAuthError,
   initGoogleSheetsAuth,
   signInWithGoogleForSheets,
   signOutGoogleSheets,
@@ -40,8 +43,9 @@ import {
   writeOrdersToSheet,
   readOrdersFromSheet,
 } from '../../lib/googleSheetsService';
-import { INTERRAPIDISIMO_TRACKING_URL, STORE_PRODUCTS, formatCOP } from '../../data/storeData';
+import { INTERRAPIDISIMO_TRACKING_URL, formatCOP } from '../../data/storeData';
 import { useLanguage } from '../../context/LanguageContext';
+import { useCart } from '../../context/CartContext';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
@@ -74,6 +78,28 @@ const STOCK_STATUS_OPTIONS: Array<{ value: StoreStockStatus; label: string }> = 
   { value: 'EN_ENVIO', label: 'En envío' },
 ];
 
+const CATEGORY_OPTIONS: Array<{ value: 'libros' | 'hogar' | 'vestuario' | 'papeleria'; label: string }> = [
+  { value: 'libros', label: 'Libros' },
+  { value: 'hogar', label: 'Hogar' },
+  { value: 'vestuario', label: 'Vestuario' },
+  { value: 'papeleria', label: 'Papelería' },
+];
+
+const SHEET_COLUMNS_PREVIEW = [
+  'ID Producto',
+  'Producto',
+  'Categoría',
+  'Variantes',
+  'Precio Unitario (COP)',
+  'Stock Inicial',
+  'Vendidos',
+  'Stock Disponible (fórmula)',
+  'Estado (fórmula)',
+  'Valor Stock (COP)',
+  'Ingresos Estimados (COP)',
+  'Última Actualización',
+];
+
 const GoogleGIcon: React.FC = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" className="shrink-0">
     <path
@@ -101,12 +127,28 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   onInventorySynced,
 }) => {
   const { t } = useLanguage();
+  const { allProducts, customProductIds } = useCart();
 
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [popupBlocked, setPopupBlocked] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'inventory' | 'orders'>('inventory');
+  const isInIframe = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  }, []);
+
+  const currentPageUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    return window.location.href;
+  }, []);
+
+  const [activeTab, setActiveTab] = useState<'inventory' | 'add-product' | 'orders'>('inventory');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [sheetTitle, setSheetTitle] = useState<string>('Stock actualizado En el Lugar Santísimo');
@@ -119,6 +161,19 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   >({});
   const [savingOrderCode, setSavingOrderCode] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+
+  // Add new product form state
+  const [newName, setNewName] = useState('');
+  const [newCategory, setNewCategory] = useState<'libros' | 'hogar' | 'vestuario' | 'papeleria'>('hogar');
+  const [newSubtitle, setNewSubtitle] = useState('');
+  const [newVariants, setNewVariants] = useState('Estándar');
+  const [newDescription, setNewDescription] = useState('');
+  const [newPrice, setNewPrice] = useState('');
+  const [newStock, setNewStock] = useState('20');
+  const [newStatus, setNewStatus] = useState<StoreStockStatus>('PRODUCTO_DISPONIBLE');
+  const [newImageUrl, setNewImageUrl] = useState('');
+
+  const customIdSet = useMemo(() => new Set(customProductIds), [customProductIds]);
 
   useEffect(() => {
     const unsub = initGoogleSheetsAuth(
@@ -189,37 +244,34 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
     [onInventorySynced]
   );
 
-  const loadOrdersFromBackend = useCallback(
-    async (token: string) => {
-      const res = await fetch(`${API_BASE}/api/store/admin/orders`, {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: 'no-store',
-      });
-      if (res.status === 401) {
-        throw new Error('GOOGLE_AUTH_EXPIRED');
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data?.error || 'No se pudieron cargar los pedidos.');
-      }
-      const fetched = Array.isArray(data.orders) ? (data.orders as UserOrder[]) : [];
-      setOrders(fetched);
-      const nextEdits: Record<
-        string,
-        { fulfillmentStatus: FulfillmentStatus; carrier: string; trackingNumber: string }
-      > = {};
-      for (const o of fetched) {
-        nextEdits[o.orderCode] = {
-          fulfillmentStatus: o.fulfillmentStatus || 'PREPARANDO',
-          carrier: o.carrier || 'Interrapidísimo',
-          trackingNumber: o.trackingNumber || '',
-        };
-      }
-      setOrderEdits(nextEdits);
-      return fetched;
-    },
-    []
-  );
+  const loadOrdersFromBackend = useCallback(async (token: string) => {
+    const res = await fetch(`${API_BASE}/api/store/admin/orders`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+    if (res.status === 401) {
+      throw new Error('GOOGLE_AUTH_EXPIRED');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || 'No se pudieron cargar los pedidos.');
+    }
+    const fetched = Array.isArray(data.orders) ? (data.orders as UserOrder[]) : [];
+    setOrders(fetched);
+    const nextEdits: Record<
+      string,
+      { fulfillmentStatus: FulfillmentStatus; carrier: string; trackingNumber: string }
+    > = {};
+    for (const o of fetched) {
+      nextEdits[o.orderCode] = {
+        fulfillmentStatus: o.fulfillmentStatus || 'PREPARANDO',
+        carrier: o.carrier || 'Interrapidísimo',
+        trackingNumber: o.trackingNumber || '',
+      };
+    }
+    setOrderEdits(nextEdits);
+    return fetched;
+  }, []);
 
   const loadFromGoogleSheets = useCallback(
     async (token: string) => {
@@ -235,8 +287,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           setFeedback({
             type: 'info',
             text: t(
-              `La hoja "${result.tabTitle}" aún no tiene las pestañas "${INVENTORY_TAB_NAME}" y "${ORDERS_TAB_NAME}". Pulsa "Inicializar hoja en Google Sheets" para crear la estructura con fórmulas automáticas.`,
-              `The sheet "${result.tabTitle}" does not have the "${INVENTORY_TAB_NAME}" and "${ORDERS_TAB_NAME}" tabs yet. Click "Initialize sheet" to create them with live formulas.`
+              `Tu hoja "${result.tabTitle}" todavía está vacía. Pulsa "Cargar productos y fórmulas en Google Sheets" para llenarla automáticamente con todos los productos, valores y fórmulas de tu Tienda.`,
+              `Your sheet "${result.tabTitle}" is still empty. Click "Load products & formulas into Google Sheets" to populate it automatically.`
             ),
           });
         } else {
@@ -271,12 +323,17 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   const handleSignIn = async () => {
     setSigningIn(true);
     setFeedback(null);
+    setPopupBlocked(false);
     try {
       const { user, accessToken: token } = await signInWithGoogleForSheets();
       setGoogleUser(user);
       setAccessToken(token);
+      setPopupBlocked(false);
       await loadFromGoogleSheets(token);
     } catch (err) {
+      if (err instanceof GoogleSheetsAuthError && err.code === 'auth/popup-blocked') {
+        setPopupBlocked(true);
+      }
       const msg =
         err instanceof Error
           ? err.message
@@ -346,12 +403,12 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   const requestInitializeSheet = () => {
     if (!accessToken) return;
     setPendingConfirm({
-      title: t('Inicializar hoja en Google Sheets', 'Initialize Google Sheet'),
+      title: t('Cargar productos y fórmulas en Google Sheets', 'Load products & formulas into Google Sheets'),
       description: t(
-        `Se crearán/actualizarán las pestañas "${INVENTORY_TAB_NAME}" y "${ORDERS_TAB_NAME}" en tu hoja "${sheetTitle}" con los ${STORE_PRODUCTS.length} productos del catálogo, fórmulas automáticas de stock y totales.`,
-        `This will create/update "${INVENTORY_TAB_NAME}" and "${ORDERS_TAB_NAME}" tabs in "${sheetTitle}" with ${STORE_PRODUCTS.length} catalog items, live stock formulas, and totals.`
+        `Se crearán/actualizarán las pestañas "${INVENTORY_TAB_NAME}" y "${ORDERS_TAB_NAME}" en tu hoja "${sheetTitle}" con los ${allProducts.length} productos actuales de la Tienda (incluyendo precios, stock inicial, fórmulas automáticas de disponibilidad, valor en stock, ingresos y TOTALES).`,
+        `This will create/update "${INVENTORY_TAB_NAME}" and "${ORDERS_TAB_NAME}" tabs in "${sheetTitle}" with all ${allProducts.length} Store products, live formulas, and totals.`
       ),
-      confirmLabel: t('Sí, inicializar hoja', 'Yes, initialize'),
+      confirmLabel: t('Sí, llenar Google Sheets', 'Yes, populate Sheet'),
       action: async () => {
         setBusy(true);
         setFeedback(null);
@@ -360,7 +417,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
             accessToken,
             inventoryRows,
             orders,
-            DEFAULT_STOCK_SPREADSHEET_ID
+            DEFAULT_STOCK_SPREADSHEET_ID,
+            allProducts
           );
           setNeedsInit(false);
           const refreshed = await readInventoryFromSheet(accessToken, DEFAULT_STOCK_SPREADSHEET_ID);
@@ -371,8 +429,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           setFeedback({
             type: 'success',
             text: t(
-              `Hoja inicializada correctamente: ${inventoryCount} productos con fórmulas y ${orderCount} pedidos.`,
-              `Sheet initialized: ${inventoryCount} products with formulas and ${orderCount} orders.`
+              `¡Listo! Se crearon ${inventoryCount} producto(s) con fórmulas automáticas y ${orderCount} pedido(s) en tu Google Sheets. Recarga la pestaña de la hoja para verlos.`,
+              `Done! Created ${inventoryCount} product(s) with formulas and ${orderCount} order(s) in Google Sheets.`
             ),
           });
         } catch (err) {
@@ -391,8 +449,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
     setPendingConfirm({
       title: t('Guardar en Google Sheets y sincronizar Tienda', 'Save to Google Sheets & sync Store'),
       description: t(
-        `Se sobrescribirá la pestaña "${INVENTORY_TAB_NAME}" en Google Sheets con los valores actuales (${inventoryRows.length} productos, fórmulas de stock disponible, estado, valor de inventario y totales) y se actualizarán los límites reales de compra en la Tienda.`,
-        `This will update the "${INVENTORY_TAB_NAME}" tab in Google Sheets (${inventoryRows.length} products with formulas and totals) and sync live purchase limits to the Store.`
+        `Se actualizará la pestaña "${INVENTORY_TAB_NAME}" en Google Sheets con los ${inventoryRows.length} productos (precios, stock, fórmulas vivas y TOTALES) y se aplicarán inmediatamente los límites de compra y precios en la Tienda.`,
+        `This will update "${INVENTORY_TAB_NAME}" in Google Sheets (${inventoryRows.length} products with live formulas and totals) and sync prices and stock limits to the Store.`
       ),
       confirmLabel: t('Guardar y sincronizar', 'Save & sync'),
       action: async () => {
@@ -404,12 +462,178 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           setFeedback({
             type: 'success',
             text: t(
-              'Inventario guardado en Google Sheets (con fórmulas recalculadas) y aplicado a la Tienda.',
+              'Inventario guardado en Google Sheets (con fórmulas recalculadas) y sincronizado con la Tienda.',
               'Inventory saved to Google Sheets (with formulas) and synced to the Store.'
             ),
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Error guardando inventario.';
+          if (msg === 'GOOGLE_AUTH_EXPIRED') handleAuthExpired();
+          else setFeedback({ type: 'error', text: msg });
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const handleCreateProductSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    const cleanName = newName.trim();
+    const parsedPrice = Math.round(Number(newPrice.replace(/\D/g, '')) || 0);
+    const parsedStock = Math.max(0, Math.round(Number(newStock) || 0));
+    if (cleanName.length < 2) {
+      setFeedback({ type: 'error', text: t('Escribe el nombre del producto.', 'Enter a product name.') });
+      return;
+    }
+    if (parsedPrice < 1500) {
+      setFeedback({
+        type: 'error',
+        text: t('El precio mínimo del producto es $1.500 COP.', 'Minimum product price is $1,500 COP.'),
+      });
+      return;
+    }
+
+    setPendingConfirm({
+      title: t(`Agregar "${cleanName}" a la Tienda y Sheets`, `Add "${cleanName}" to Store & Sheets`),
+      description: t(
+        `Se publicará "${cleanName}" por ${formatCOP(parsedPrice)} COP (stock inicial: ${parsedStock} und.) en el catálogo de la Tienda y se agregará automáticamente a la pestaña "${INVENTORY_TAB_NAME}" de Google Sheets con sus fórmulas.`,
+        `This publishes "${cleanName}" at ${formatCOP(parsedPrice)} COP (initial stock: ${parsedStock}) in the Store catalog and writes it to the "${INVENTORY_TAB_NAME}" Google Sheet tab with formulas.`
+      ),
+      confirmLabel: t('Agregar y sincronizar', 'Add & sync'),
+      action: async () => {
+        setBusy(true);
+        setFeedback(null);
+        try {
+          const res = await fetch(`${API_BASE}/api/store/admin/products`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({
+              nameEs: cleanName,
+              category: newCategory,
+              subtitleEs: newSubtitle.trim(),
+              variantsText: newVariants.trim() || 'Estándar',
+              descriptionEs: newDescription.trim(),
+              priceCOP: parsedPrice,
+              stockInitial: parsedStock,
+              productStatus: parsedStock <= 0 ? 'AGOTADO' : newStatus,
+              imageUrl: newImageUrl.trim(),
+            }),
+          });
+          if (res.status === 401) {
+            handleAuthExpired();
+            return;
+          }
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.inventoryItem) {
+            throw new Error(data?.error || 'No se pudo crear el producto.');
+          }
+
+          const createdInv = data.inventoryItem as StoreInventoryItem;
+          const baseRows =
+            inventoryRows.length > 0
+              ? inventoryRows
+              : allProducts.map((p) => ({
+                  productId: p.id,
+                  productName: p.nameEs,
+                  category: p.categoryLabelEs,
+                  variantLabel: p.variants.map((v) => v.labelEs).join(' / '),
+                  stockInitial: 20,
+                  stockSold: 0,
+                  stockAvailable: 20,
+                  unitPriceCOP: p.priceCOP,
+                  productStatus: 'PRODUCTO_DISPONIBLE' as StoreStockStatus,
+                }));
+          const updatedRows = [...baseRows, createdInv];
+
+          if (needsInit) {
+            await initializeStoreSpreadsheet(
+              accessToken,
+              updatedRows,
+              orders,
+              DEFAULT_STOCK_SPREADSHEET_ID,
+              [...allProducts]
+            );
+            await writeInventoryToSheet(accessToken, updatedRows, DEFAULT_STOCK_SPREADSHEET_ID);
+            setNeedsInit(false);
+          } else {
+            await writeInventoryToSheet(accessToken, updatedRows, DEFAULT_STOCK_SPREADSHEET_ID);
+          }
+
+          await syncInventoryToBackend(accessToken, updatedRows);
+          setInventoryRows(updatedRows);
+
+          // Reset form
+          setNewName('');
+          setNewSubtitle('');
+          setNewVariants('Estándar');
+          setNewDescription('');
+          setNewPrice('');
+          setNewStock('20');
+          setNewImageUrl('');
+          setActiveTab('inventory');
+          setFeedback({
+            type: 'success',
+            text: t(
+              `Producto "${cleanName}" agregado a la Tienda y escrito en Google Sheets con fórmulas automáticas.`,
+              `Product "${cleanName}" added to Store and written to Google Sheets with formulas.`
+            ),
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Error agregando producto.';
+          if (msg === 'GOOGLE_AUTH_EXPIRED') handleAuthExpired();
+          else setFeedback({ type: 'error', text: msg });
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const requestDeleteCustomProduct = (row: StoreInventoryItem) => {
+    if (!accessToken) return;
+    setPendingConfirm({
+      title: t(`Eliminar "${row.productName}"`, `Delete "${row.productName}"`),
+      description: t(
+        `Se eliminará "${row.productName}" del catálogo de la Tienda y de la pestaña "${INVENTORY_TAB_NAME}" de Google Sheets.`,
+        `This removes "${row.productName}" from the Store catalog and the "${INVENTORY_TAB_NAME}" Google Sheet tab.`
+      ),
+      confirmLabel: t('Sí, eliminar', 'Yes, delete'),
+      action: async () => {
+        setBusy(true);
+        setFeedback(null);
+        try {
+          const res = await fetch(
+            `${API_BASE}/api/store/admin/products/${encodeURIComponent(row.productId)}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${accessToken}` },
+            }
+          );
+          if (res.status === 401) {
+            handleAuthExpired();
+            return;
+          }
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data?.error || 'No se pudo eliminar el producto.');
+          }
+          const nextRows = inventoryRows.filter((r) => r.productId !== row.productId);
+          setInventoryRows(nextRows);
+          if (!needsInit) {
+            await writeInventoryToSheet(accessToken, nextRows, DEFAULT_STOCK_SPREADSHEET_ID);
+          }
+          await onInventorySynced();
+          setFeedback({
+            type: 'success',
+            text: t(`Producto "${row.productName}" eliminado de la Tienda y de Sheets.`, `Product removed from Store and Sheets.`),
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Error eliminando producto.';
           if (msg === 'GOOGLE_AUTH_EXPIRED') handleAuthExpired();
           else setFeedback({ type: 'error', text: msg });
         } finally {
@@ -572,7 +796,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/60 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label={t('Administración de Stock y Envíos (Google Sheets)', 'Stock & Shipping Admin (Google Sheets)')}
+      aria-label={t('Administración de Tienda, Stock y Envíos (Google Sheets)', 'Store, Stock & Shipping Admin (Google Sheets)')}
       onClick={onClose}
     >
       <div
@@ -587,7 +811,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-bold font-display text-slate-900 truncate">
-                {t('Stock y Envíos · Google Sheets', 'Stock & Shipping · Google Sheets')}
+                {t('Administrar Tienda · Google Sheets', 'Manage Store · Google Sheets')}
               </h2>
               <p className="text-xs text-slate-600 truncate">{sheetTitle}</p>
             </div>
@@ -601,7 +825,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                 rel="noopener noreferrer"
                 className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#306692]/25 text-xs font-semibold text-[#306692] hover:bg-[#e7f1fb] transition-colors"
               >
-                <span>{t('Abrir hoja', 'Open sheet')}</span>
+                <span>{t('Abrir Google Sheets', 'Open Google Sheets')}</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             )}
@@ -620,48 +844,92 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
           {!googleUser || !accessToken ? (
             /* Signed-out state: NO fake/mocked Workspace data */
-            <div className="max-w-xl mx-auto py-8 sm:py-12 text-center space-y-5">
-              <div className="w-14 h-14 rounded-2xl bg-[#f0f6fd] text-[#306692] flex items-center justify-center mx-auto border border-[#306692]/15">
-                <ShieldCheck className="w-7 h-7" />
+            <div className="max-w-2xl mx-auto py-4 sm:py-6 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-[#f0f6fd] text-[#306692] flex items-center justify-center mx-auto border border-[#306692]/15">
+                <ShieldCheck className="w-6 h-6" />
               </div>
-              <div className="space-y-2">
-                <h3 className="text-xl font-bold font-display text-slate-900">
-                  {t('Conecta tu cuenta administradora de Google Sheets', 'Connect your admin Google Sheets account')}
+              <div className="space-y-1.5">
+                <h3 className="text-lg sm:text-xl font-bold font-display text-slate-900">
+                  {t('Conecta tu cuenta de Google para llenar y administrar la hoja', 'Connect your Google account to populate & manage the sheet')}
                 </h3>
-                <p className="text-sm text-slate-600 leading-relaxed">
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                   {t(
-                    'Al iniciar sesión con Google podrás leer y actualizar en tiempo real tu hoja "Stock actualizado En el Lugar Santísimo" con cálculos automáticos, controlar los límites reales de compra en la Tienda y asignar guías de seguimiento de Interrapidísimo.',
-                    'Sign in with Google to read and update your "Stock actualizado En el Lugar Santísimo" spreadsheet in real time, enforce store purchase limits, and assign Interrapidísimo tracking guides.'
+                    'Por seguridad, tu hoja "Stock actualizado En el Lugar Santísimo" solo se llena cuando inicias sesión con tu cuenta administradora de Google. Desde aquí podrás cargar automáticamente los productos y fórmulas, agregar nuevos productos a la Tienda y gestionar guías de Interrapidísimo.',
+                    'For security, your "Stock actualizado En el Lugar Santísimo" sheet is only populated after you sign in with Google. From here you can initialize products and formulas, add new Store products, and manage Interrapidísimo tracking.'
                   )}
                 </p>
               </div>
 
               {feedback && (
-                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2 text-left">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-                  <span>{feedback.text}</span>
+                <div
+                  className={`p-3.5 rounded-xl border text-xs flex flex-col gap-2.5 text-left ${
+                    popupBlocked
+                      ? 'bg-amber-50 border-amber-200 text-amber-950'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertCircle
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        popupBlocked ? 'text-amber-600' : 'text-rose-600'
+                      }`}
+                    />
+                    <span className="leading-relaxed">{feedback.text}</span>
+                  </div>
+                  {popupBlocked && (
+                    <div className="pl-6 space-y-2 text-[11px] text-amber-900">
+                      <ul className="list-disc pl-4 space-y-1">
+                        <li>
+                          {t(
+                            'Opción 1: Haz clic en el ícono de ventana bloqueada en la barra de direcciones del navegador y elige "Permitir siempre ventanas emergentes".',
+                            'Option 1: Click the blocked pop-up icon in your browser address bar and select "Always allow pop-ups".'
+                          )}
+                        </li>
+                        <li>
+                          {t(
+                            'Opción 2: Si estás en la vista previa integrada, abre la tienda en una pestaña nueva y vuelve a pulsar "Sign in with Google".',
+                            'Option 2: If viewing inside an embedded preview, open the store in a new tab and click "Sign in with Google" again.'
+                          )}
+                        </li>
+                      </ul>
+                    </div>
+                  )}
                 </div>
               )}
 
               {/* Official-style Sign in with Google button */}
               <div className="flex flex-col items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={handleSignIn}
-                  disabled={signingIn}
-                  className="inline-flex items-center justify-center gap-3 h-11 px-6 rounded-md bg-white hover:bg-[#f8f9fa] border border-[#747775] text-[#1f1f1f] text-sm font-medium shadow-xs transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  {signingIn ? <Loader2 className="w-4 h-4 animate-spin text-[#306692]" /> : <GoogleGIcon />}
-                  <span>
-                    {signingIn
-                      ? t('Conectando con Google...', 'Connecting with Google...')
-                      : 'Sign in with Google'}
-                  </span>
-                </button>
-                <p className="text-[11px] text-slate-500 max-w-md">
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleSignIn}
+                    disabled={signingIn}
+                    className="inline-flex items-center justify-center gap-3 h-11 px-6 rounded-md bg-white hover:bg-[#f8f9fa] border border-[#747775] text-[#1f1f1f] text-sm font-medium shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {signingIn ? <Loader2 className="w-4 h-4 animate-spin text-[#306692]" /> : <GoogleGIcon />}
+                    <span>
+                      {signingIn
+                        ? t('Conectando con Google...', 'Connecting with Google...')
+                        : 'Sign in with Google'}
+                    </span>
+                  </button>
+
+                  {(popupBlocked || isInIframe) && currentPageUrl && (
+                    <a
+                      href={currentPageUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-md bg-[#306692] hover:bg-[#245075] text-white text-xs sm:text-sm font-semibold transition-colors"
+                    >
+                      <span>{t('Abrir en pestaña nueva', 'Open in new tab')}</span>
+                      <ExternalLink className="w-4 h-4" />
+                    </a>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 max-w-md leading-relaxed">
                   {t(
-                    'Solo se solicita permiso para Google Sheets y la sesión se mantiene únicamente en memoria mientras mantengas esta pestaña abierta.',
-                    'Only Google Sheets permission is requested and the token stays strictly in memory while this tab is open.'
+                    'Paso 1: Inicia sesión con Google · Paso 2: Pulsa "Cargar productos y fórmulas en Google Sheets" para ver las columnas y precios al instante.',
+                    'Step 1: Sign in with Google · Step 2: Click "Load products & formulas into Google Sheets" to populate columns and prices immediately.'
                   )}
                 </p>
               </div>
@@ -700,7 +968,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
 
               {/* Tabs */}
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setActiveTab('inventory')}
@@ -717,6 +985,18 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                   </button>
                   <button
                     type="button"
+                    onClick={() => setActiveTab('add-product')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                      activeTab === 'add-product'
+                        ? 'bg-[#306692] text-white'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-[#f0f6fd]'
+                    }`}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{t('Agregar producto', 'Add product')}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setActiveTab('orders')}
                     className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                       activeTab === 'orders'
@@ -726,7 +1006,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                   >
                     <Truck className="w-3.5 h-3.5" />
                     <span>
-                      {t('Pedidos y Guías Interrapidísimo', 'Orders & Tracking')} ({orders.length})
+                      {t('Pedidos y Guías', 'Orders & Tracking')} ({orders.length})
                     </span>
                   </button>
                 </div>
@@ -738,7 +1018,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#f0f6fd] border border-[#306692]/25 text-xs font-semibold text-[#306692] hover:bg-[#e1edf9] cursor-pointer disabled:opacity-60"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>{t('Inicializar hoja en Google Sheets', 'Initialize Google Sheet')}</span>
+                  <span>{t('Cargar catálogo a Sheets', 'Sync catalog to Sheets')}</span>
                 </button>
               </div>
 
@@ -765,28 +1045,46 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
               {activeTab === 'inventory' && (
                 <div className="space-y-4">
                   {inventoryRows.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center space-y-3">
-                      <FileSpreadsheet className="w-8 h-8 text-[#306692] mx-auto" />
-                      <p className="text-sm font-semibold text-slate-800">
-                        {needsInit
-                          ? t('Tu hoja de Google Sheets aún está vacía.', 'Your Google Sheet is empty.')
-                          : t('No hay productos cargados todavía.', 'No inventory rows loaded yet.')}
-                      </p>
-                      <p className="text-xs text-slate-600 max-w-md mx-auto">
-                        {t(
-                          'Pulsa "Inicializar hoja en Google Sheets" para crear automáticamente las pestañas Inventario y Pedidos_Envios con fórmulas de stock disponible, valor de inventario y totales.',
-                          'Click "Initialize Google Sheet" to create the Inventory and Orders tabs with automatic stock formulas and totals.'
-                        )}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={requestInitializeSheet}
-                        disabled={busy}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#306692] hover:bg-[#245075] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-                      >
-                        <Sparkles className="w-4 h-4" />
-                        <span>{t('Inicializar hoja en Google Sheets', 'Initialize Google Sheet')}</span>
-                      </button>
+                    <div className="rounded-xl border-2 border-dashed border-[#306692]/35 bg-[#f0f6fd]/60 p-6 sm:p-8 text-center space-y-4">
+                      <FileSpreadsheet className="w-9 h-9 text-[#306692] mx-auto" />
+                      <div className="space-y-1.5">
+                        <p className="text-base font-bold text-slate-900">
+                          {needsInit
+                            ? t('Tu hoja de Google Sheets aún no tiene columnas ni productos', 'Your Google Sheet does not have columns or products yet')
+                            : t('No hay productos cargados todavía.', 'No inventory rows loaded yet.')}
+                        </p>
+                        <p className="text-xs text-slate-600 max-w-xl mx-auto leading-relaxed">
+                          {t(
+                            `Al pulsar el botón abajo se crearán automáticamente las pestañas "${INVENTORY_TAB_NAME}" y "${ORDERS_TAB_NAME}" con tus ${allProducts.length} productos de la Tienda, sus valores en COP y fórmulas automáticas:`,
+                            `Click below to automatically create "${INVENTORY_TAB_NAME}" and "${ORDERS_TAB_NAME}" with your ${allProducts.length} Store products, COP prices, and live formulas:`
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-2xl mx-auto">
+                        {SHEET_COLUMNS_PREVIEW.map((col) => (
+                          <span
+                            key={col}
+                            className="px-2.5 py-1 rounded-md bg-white border border-[#306692]/20 text-[11px] font-medium text-slate-700"
+                          >
+                            {col}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                        <button
+                          type="button"
+                          onClick={requestInitializeSheet}
+                          disabled={busy}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#306692] hover:bg-[#245075] text-white text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                          <span>
+                            {t('Cargar productos y fórmulas en Google Sheets', 'Load products & formulas into Google Sheets')}
+                          </span>
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <>
@@ -802,6 +1100,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                               <th className="px-3 py-3">{t('Estado', 'Status')}</th>
                               <th className="px-3 py-3 text-right">{t('Valor Stock', 'Stock Value')}</th>
                               <th className="px-3 py-3 text-right">{t('Ingresos Est.', 'Est. Revenue')}</th>
+                              <th className="px-3 py-3" />
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
@@ -809,11 +1108,15 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                               const avail = Math.max(0, row.stockInitial - row.stockSold);
                               const stockVal = avail * row.unitPriceCOP;
                               const revVal = row.stockSold * row.unitPriceCOP;
+                              const isCustom = customIdSet.has(row.productId);
                               return (
                                 <tr key={row.productId} className="hover:bg-slate-50/70">
                                   <td className="px-3.5 py-3">
                                     <p className="font-semibold text-slate-900">{row.productName}</p>
-                                    <p className="text-[11px] text-slate-500">{row.category}</p>
+                                    <p className="text-[11px] text-slate-500">
+                                      {row.category}
+                                      {isCustom ? ` · ${t('Agregado por admin', 'Admin-added')}` : ''}
+                                    </p>
                                   </td>
                                   <td className="px-3 py-2 text-right">
                                     <input
@@ -879,6 +1182,18 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                   <td className="px-3 py-3 text-right tabular-nums text-slate-700">
                                     {formatCOP(revVal)}
                                   </td>
+                                  <td className="px-2 py-3 text-right">
+                                    {isCustom && (
+                                      <button
+                                        type="button"
+                                        onClick={() => requestDeleteCustomProduct(row)}
+                                        aria-label={t('Eliminar producto', 'Delete product')}
+                                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </td>
                                 </tr>
                               );
                             })}
@@ -899,6 +1214,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                               <td className="px-3 py-3 text-right tabular-nums">
                                 {formatCOP(totals.estRevenue)}
                               </td>
+                              <td />
                             </tr>
                           </tfoot>
                         </table>
@@ -924,6 +1240,162 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                     </>
                   )}
                 </div>
+              )}
+
+              {/* ADD PRODUCT TAB */}
+              {activeTab === 'add-product' && (
+                <form onSubmit={handleCreateProductSubmit} className="space-y-4">
+                  <div className="space-y-1">
+                    <h3 className="text-base font-bold font-display text-slate-900">
+                      {t('Agregar nuevo producto a la Tienda', 'Add new product to the Store')}
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      {t(
+                        'Al guardar, el producto se publica inmediatamente en la Tienda y se registra automáticamente en la pestaña "Inventario" de Google Sheets con sus fórmulas.',
+                        'When saved, the product is published immediately to the Store and added to the "Inventario" tab in Google Sheets with live formulas.'
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                    <div className="sm:col-span-2 lg:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Nombre del producto', 'Product name')} *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={newName}
+                        onChange={(e) => setNewName(e.target.value)}
+                        placeholder={t('Ej. Termo Salvavidas 500ml', 'E.g. Salvavidas Bottle 500ml')}
+                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Categoría', 'Category')} *
+                      </label>
+                      <select
+                        value={newCategory}
+                        onChange={(e) =>
+                          setNewCategory(e.target.value as 'libros' | 'hogar' | 'vestuario' | 'papeleria')
+                        }
+                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      >
+                        {CATEGORY_OPTIONS.map((c) => (
+                          <option key={c.value} value={c.value}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Precio unitario (COP)', 'Unit price (COP)')} *
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        value={newPrice}
+                        onChange={(e) => setNewPrice(e.target.value.replace(/\D/g, ''))}
+                        placeholder="35000"
+                        className="w-full px-3.5 py-2 text-sm tabular-nums border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Stock inicial', 'Initial stock')} *
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        required
+                        value={newStock}
+                        onChange={(e) => setNewStock(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm tabular-nums border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Estado inicial', 'Initial status')}
+                      </label>
+                      <select
+                        value={newStatus}
+                        onChange={(e) => setNewStatus(e.target.value as StoreStockStatus)}
+                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      >
+                        {STOCK_STATUS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Subtítulo corto', 'Short subtitle')}
+                      </label>
+                      <input
+                        type="text"
+                        value={newSubtitle}
+                        onChange={(e) => setNewSubtitle(e.target.value)}
+                        placeholder={t('Ej. Acero inoxidable', 'E.g. Stainless steel')}
+                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Variantes (separadas por /)', 'Variants (separated by /)')}
+                      </label>
+                      <input
+                        type="text"
+                        value={newVariants}
+                        onChange={(e) => setNewVariants(e.target.value)}
+                        placeholder="Azul / Blanco / Negro"
+                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('URL de imagen (opcional)', 'Image URL (optional)')}
+                      </label>
+                      <input
+                        type="url"
+                        value={newImageUrl}
+                        onChange={(e) => setNewImageUrl(e.target.value)}
+                        placeholder="https://..."
+                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Descripción', 'Description')}
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={newDescription}
+                        onChange={(e) => setNewDescription(e.target.value)}
+                        placeholder={t(
+                          'Describe brevemente el producto para quienes visitan la Tienda.',
+                          'Briefly describe this product for shoppers.'
+                        )}
+                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-2 border-t border-slate-100">
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#306692] hover:bg-[#245075] disabled:opacity-60 text-white text-xs sm:text-sm font-bold cursor-pointer"
+                    >
+                      {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                      <span>{t('Agregar a la Tienda y Google Sheets', 'Add to Store & Google Sheets')}</span>
+                    </button>
+                  </div>
+                </form>
               )}
 
               {/* ORDERS & INTERRAPIDÍSIMO TAB */}

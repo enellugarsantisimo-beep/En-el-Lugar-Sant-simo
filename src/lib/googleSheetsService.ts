@@ -1,5 +1,5 @@
 import type { FulfillmentStatus, StoreInventoryItem, StoreStockStatus, UserOrder } from '../types';
-import { STORE_PRODUCTS } from '../data/storeData';
+import { STORE_PRODUCTS, type StoreProduct } from '../data/storeData';
 
 // Spreadsheet ID from the user's shared screenshot: "Stock actualizado En el Lugar Santísimo"
 export const DEFAULT_STOCK_SPREADSHEET_ID = '1-wnc9Pr6aV5Q0ctrcFdQQOgAsFWL_NGrPH6BBkJHw6s';
@@ -90,7 +90,8 @@ export async function initializeStoreSpreadsheet(
   accessToken: string,
   existingInventory: StoreInventoryItem[] = [],
   existingOrders: UserOrder[] = [],
-  spreadsheetId = DEFAULT_STOCK_SPREADSHEET_ID
+  spreadsheetId = DEFAULT_STOCK_SPREADSHEET_ID,
+  allProducts: StoreProduct[] = STORE_PRODUCTS
 ): Promise<{ inventoryCount: number; orderCount: number }> {
   const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
   const existingTitles = new Set(meta.sheets.map((s) => s.title));
@@ -114,13 +115,14 @@ export async function initializeStoreSpreadsheet(
     );
   }
 
-  // Merge existing store catalog products with any saved inventory
+  // Merge all catalog products (base + custom admin-added) with any saved inventory
   const byId = new Map<string, StoreInventoryItem>();
   for (const item of existingInventory) {
     byId.set(item.productId, item);
   }
 
-  const inventoryRows: Array<Array<string | number>> = STORE_PRODUCTS.map((p, idx) => {
+  const catalogList = allProducts.length > 0 ? allProducts : STORE_PRODUCTS;
+  const inventoryRows: Array<Array<string | number>> = catalogList.map((p, idx) => {
     const rowNum = idx + 2;
     const saved = byId.get(p.id);
     const stockInitial = saved ? saved.stockInitial : 20;

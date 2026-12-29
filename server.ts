@@ -868,6 +868,23 @@ async function getReadyDbPool(): Promise<Pool | null> {
           updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
+      // Custom products added by admin directly from the Store panel
+      await dbPool!.query(`
+        CREATE TABLE IF NOT EXISTS store_custom_products (
+          product_id VARCHAR(80) NOT NULL PRIMARY KEY,
+          name_es VARCHAR(160) NOT NULL,
+          name_en VARCHAR(160) NOT NULL,
+          category VARCHAR(40) NOT NULL DEFAULT 'hogar',
+          subtitle_es VARCHAR(160) NOT NULL DEFAULT '',
+          description_es TEXT NOT NULL,
+          variants_json JSON NOT NULL,
+          price_cop INT UNSIGNED NOT NULL DEFAULT 0,
+          image_url VARCHAR(500) NOT NULL DEFAULT '',
+          created_by VARCHAR(160) NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
       await dbPool!.query(`
         CREATE TABLE IF NOT EXISTS user_donations (
           id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -2140,9 +2157,53 @@ async function startServer() {
     productStatus: 'PRODUCTO_DISPONIBLE' | 'AGOTADO' | 'EN_ENVIO';
     updatedAt: string;
   }
+  interface MemoryCustomProduct {
+    productId: string;
+    nameEs: string;
+    nameEn: string;
+    category: 'libros' | 'hogar' | 'vestuario' | 'papeleria';
+    subtitleEs: string;
+    descriptionEs: string;
+    variants: Array<{ id: string; labelEs: string; labelEn: string }>;
+    priceCOP: number;
+    imageUrl: string;
+    createdAt: string;
+  }
   const memoryStoreInventory = new Map<string, MemoryInventoryItem>();
+  const memoryCustomProducts = new Map<string, MemoryCustomProduct>();
   const memoryStoreOrders: Array<Record<string, unknown>> = [];
   const STORE_SPREADSHEET_ID = (process.env.GOOGLE_SHEETS_SPREADSHEET_ID || '1-wnc9Pr6aV5Q0ctrcFdQQOgAsFWL_NGrPH6BBkJHw6s').trim();
+  const ALLOWED_STORE_CATEGORIES = new Set(['libros', 'hogar', 'vestuario', 'papeleria']);
+  const CATEGORY_LABELS_MAP: Record<string, { es: string; en: string }> = {
+    libros: { es: 'Libros', en: 'Books' },
+    hogar: { es: 'Hogar', en: 'Home' },
+    vestuario: { es: 'Vestuario', en: 'Apparel' },
+    papeleria: { es: 'Papelería', en: 'Stationery' },
+  };
+  function sanitizeProductImageUrl(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim().slice(0, 500);
+    if (!trimmed) return '';
+    if (trimmed.startsWith('/assets/') && !trimmed.includes('..')) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+    } catch {
+      // Invalid URL
+    }
+    return '';
+  }
+  function slugifyProductId(name: string): string {
+    const base = name
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    const suffix = crypto.randomBytes(2).toString('hex');
+    return `${base || 'producto'}-${suffix}`;
+  }
   const ALLOWED_FULFILLMENT_STATUSES = new Set([
     'PREPARANDO',
     'PRODUCTO_DISPONIBLE',
@@ -2334,6 +2395,228 @@ async function startServer() {
     }
 
     return res.json({ synced: true, persistedToDb: false, count: sanitized.length, items: sanitized });
+  });
+
+  // Public custom products list (merged with static catalog on storefront)
+  app.get('/api/store/products', async (_req, res) => {
+    try {
+      if (getDbConfig()) {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          const [rows] = await pool.execute<RowDataPacket[]>(
+            `SELECT product_id, name_es, name_en, category, subtitle_es, description_es,
+                    variants_json, price_cop, image_url, created_at
+             FROM store_custom_products
+             ORDER BY created_at DESC`
+          );
+          return res.json({
+            dbConfigured: true,
+            products: rows.map((r) => {
+              let variants: Array<{ id: string; labelEs: string; labelEn: string }> = [
+                { id: 'unica', labelEs: 'Estándar', labelEn: 'Standard' },
+              ];
+              try {
+                const parsed = typeof r.variants_json === 'string' ? JSON.parse(r.variants_json) : r.variants_json;
+                if (Array.isArray(parsed) && parsed.length > 0) variants = parsed;
+              } catch {
+                // Keep default
+              }
+              return {
+                productId: String(r.product_id),
+                nameEs: String(r.name_es),
+                nameEn: String(r.name_en || r.name_es),
+                category: ALLOWED_STORE_CATEGORIES.has(String(r.category))
+                  ? String(r.category)
+                  : 'hogar',
+                subtitleEs: String(r.subtitle_es || ''),
+                descriptionEs: String(r.description_es || ''),
+                variants,
+                priceCOP: Number(r.price_cop || 0),
+                imageUrl: String(r.image_url || ''),
+                createdAt: r.created_at,
+              };
+            }),
+          });
+        }
+      }
+      return res.json({
+        dbConfigured: false,
+        products: Array.from(memoryCustomProducts.values()),
+      });
+    } catch (err) {
+      console.error('Fetch custom products error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No se pudieron consultar los productos personalizados.' });
+    }
+  });
+
+  // Admin: create a new product directly from Store admin panel
+  app.post('/api/store/admin/products', async (req, res) => {
+    const adminCheck = await verifyStoreAdminGoogleToken(req);
+    if (!adminCheck.ok) {
+      return res.status(adminCheck.status).json({ error: adminCheck.error });
+    }
+
+    const body = req.body ?? {};
+    const nameEs = typeof body.nameEs === 'string' ? body.nameEs.trim().slice(0, 140) : '';
+    if (nameEs.length < 2) {
+      return res.status(400).json({ error: 'Ingresa un nombre válido para el producto.' });
+    }
+    const rawCat = typeof body.category === 'string' ? body.category.trim().toLowerCase() : 'hogar';
+    const category = (ALLOWED_STORE_CATEGORIES.has(rawCat) ? rawCat : 'hogar') as
+      | 'libros'
+      | 'hogar'
+      | 'vestuario'
+      | 'papeleria';
+    const subtitleEs = typeof body.subtitleEs === 'string' ? body.subtitleEs.trim().slice(0, 120) : '';
+    const descriptionEs =
+      typeof body.descriptionEs === 'string' && body.descriptionEs.trim().length > 0
+        ? body.descriptionEs.trim().slice(0, 1000)
+        : `Producto oficial ${nameEs} de la Tienda En el Lugar Santísimo.`;
+    const priceCOP = Math.max(0, Math.min(50000000, Math.round(Number(body.priceCOP) || 0)));
+    if (priceCOP < 1500) {
+      return res.status(400).json({ error: 'El precio mínimo debe ser $1.500 COP.' });
+    }
+    const stockInitial = Math.max(0, Math.min(100000, Math.round(Number(body.stockInitial) || 0)));
+    const rawStatus = typeof body.productStatus === 'string' ? body.productStatus.trim().toUpperCase() : 'PRODUCTO_DISPONIBLE';
+    const productStatus: 'PRODUCTO_DISPONIBLE' | 'AGOTADO' | 'EN_ENVIO' =
+      stockInitial <= 0
+        ? 'AGOTADO'
+        : ALLOWED_STOCK_STATUSES.has(rawStatus)
+        ? (rawStatus as 'PRODUCTO_DISPONIBLE' | 'AGOTADO' | 'EN_ENVIO')
+        : 'PRODUCTO_DISPONIBLE';
+    const rawVariantsText: string = typeof body.variantsText === 'string' ? body.variantsText.trim() : '';
+    const variantLabels: string[] = rawVariantsText
+      ? rawVariantsText
+          .split('/')
+          .map((v: string) => v.trim().slice(0, 60))
+          .filter(Boolean)
+          .slice(0, 10)
+      : ['Estándar'];
+    const variants = variantLabels.map((label: string, idx: number) => ({
+      id: `${label.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'opt'}-${idx + 1}`,
+      labelEs: label,
+      labelEn: label,
+    }));
+    const imageUrl = sanitizeProductImageUrl(body.imageUrl);
+    const productId = slugifyProductId(nameEs);
+    const nowIso = new Date().toISOString();
+    const categoryLabelEs = CATEGORY_LABELS_MAP[category]?.es || 'Hogar';
+    const variantLabel = variants.map((v: { labelEs: string }) => v.labelEs).join(' / ');
+
+    const newProduct: MemoryCustomProduct = {
+      productId,
+      nameEs,
+      nameEn: nameEs,
+      category,
+      subtitleEs,
+      descriptionEs,
+      variants,
+      priceCOP,
+      imageUrl,
+      createdAt: nowIso,
+    };
+
+    const newInvItem: MemoryInventoryItem = {
+      productId,
+      productName: nameEs,
+      category: categoryLabelEs,
+      variantLabel,
+      stockInitial,
+      stockSold: 0,
+      stockAvailable: stockInitial,
+      unitPriceCOP: priceCOP,
+      productStatus,
+      updatedAt: nowIso,
+    };
+
+    memoryCustomProducts.set(productId, newProduct);
+    memoryStoreInventory.set(productId, newInvItem);
+
+    if (getDbConfig()) {
+      try {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          await pool.execute(
+            `INSERT INTO store_custom_products
+              (product_id, name_es, name_en, category, subtitle_es, description_es, variants_json, price_cop, image_url, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              productId,
+              nameEs,
+              nameEs,
+              category,
+              subtitleEs,
+              descriptionEs,
+              JSON.stringify(variants),
+              priceCOP,
+              imageUrl,
+              adminCheck.email || null,
+            ]
+          );
+          await pool.execute(
+            `INSERT INTO store_inventory
+              (product_id, product_name, category, variant_label, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
+             VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+               product_name = VALUES(product_name),
+               category = VALUES(category),
+               variant_label = VALUES(variant_label),
+               stock_initial = VALUES(stock_initial),
+               stock_available = VALUES(stock_available),
+               unit_price_cop = VALUES(unit_price_cop),
+               product_status = VALUES(product_status)`,
+            [productId, nameEs, categoryLabelEs, variantLabel, stockInitial, stockInitial, priceCOP, productStatus]
+          );
+          return res.status(201).json({
+            created: true,
+            persistedToDb: true,
+            product: newProduct,
+            inventoryItem: newInvItem,
+          });
+        }
+      } catch (err) {
+        console.error('Create custom product DB error:', err instanceof Error ? err.message : err);
+        return res.status(500).json({ error: 'No se pudo guardar el producto en MySQL.' });
+      }
+    }
+
+    return res.status(201).json({
+      created: true,
+      persistedToDb: false,
+      product: newProduct,
+      inventoryItem: newInvItem,
+    });
+  });
+
+  // Admin: delete a custom product added from Store admin panel
+  app.delete('/api/store/admin/products/:productId', async (req, res) => {
+    const adminCheck = await verifyStoreAdminGoogleToken(req);
+    if (!adminCheck.ok) {
+      return res.status(adminCheck.status).json({ error: adminCheck.error });
+    }
+    const productId = String(req.params.productId || '').trim().slice(0, 80);
+    if (!productId || !/^[a-zA-Z0-9_-]{2,80}$/.test(productId)) {
+      return res.status(400).json({ error: 'ID de producto inválido.' });
+    }
+
+    memoryCustomProducts.delete(productId);
+    memoryStoreInventory.delete(productId);
+
+    if (getDbConfig()) {
+      try {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          await pool.execute(`DELETE FROM store_custom_products WHERE product_id = ?`, [productId]);
+          await pool.execute(`DELETE FROM store_inventory WHERE product_id = ?`, [productId]);
+          return res.json({ deleted: true, persistedToDb: true, productId });
+        }
+      } catch (err) {
+        console.error('Delete custom product DB error:', err instanceof Error ? err.message : err);
+        return res.status(500).json({ error: 'No se pudo eliminar el producto de MySQL.' });
+      }
+    }
+
+    return res.json({ deleted: true, persistedToDb: false, productId });
   });
 
   // Admin: fetch all store orders to display in admin panel / sync to Google Sheets
