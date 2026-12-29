@@ -67,7 +67,7 @@ function getWompiConfig() {
   };
 }
 
-const ALLOWED_DONATION_TYPES = new Set(['Ofrenda', 'Diezmo', 'Misiones', 'Apoyo Social']);
+const ALLOWED_DONATION_TYPES = new Set(['Ofrenda', 'Diezmo', 'Misiones', 'Apoyo Social', 'Tienda']);
 const ALLOWED_FREQUENCIES = new Set(['15_days', '1_month', '3_months', '6_months']);
 const FALLBACK_SUBSCRIPTION_SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -742,6 +742,63 @@ async function getReadyDbPool(): Promise<Pool | null> {
       if (!existingChgCols.has('failure_category')) {
         await dbPool!.query(`ALTER TABLE wompi_subscription_charges ADD COLUMN failure_category VARCHAR(40) NULL`);
       }
+
+      // Donor user profile ecosystem tables (MySQL)
+      await dbPool!.query(`
+        CREATE TABLE IF NOT EXISTS donor_users (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          first_names VARCHAR(120) NOT NULL,
+          last_names VARCHAR(120) NOT NULL,
+          document_type ENUM('CC', 'CE', 'TI', 'PA', 'NIT', 'PPT') NOT NULL,
+          document_number VARCHAR(40) NOT NULL,
+          email VARCHAR(160) NOT NULL,
+          phone VARCHAR(30) NOT NULL,
+          password_hash VARCHAR(255) NOT NULL,
+          status ENUM('ACTIVE', 'UNLINKED') NOT NULL DEFAULT 'ACTIVE',
+          unlinked_at DATETIME NULL,
+          last_login_at DATETIME NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uniq_donor_email (email),
+          UNIQUE KEY uniq_donor_document (document_type, document_number),
+          KEY idx_donor_status (status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      await dbPool!.query(`
+        CREATE TABLE IF NOT EXISTS donor_sessions (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          user_id BIGINT UNSIGNED NOT NULL,
+          token_hash CHAR(64) NOT NULL,
+          expires_at DATETIME NOT NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uniq_donor_token_hash (token_hash),
+          KEY idx_donor_session_user (user_id),
+          KEY idx_donor_session_expires (expires_at),
+          CONSTRAINT fk_donor_session_user FOREIGN KEY (user_id)
+            REFERENCES donor_users(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      await dbPool!.query(`
+        CREATE TABLE IF NOT EXISTS donor_password_resets (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+          user_id BIGINT UNSIGNED NOT NULL,
+          token_hash CHAR(64) NOT NULL,
+          code_hash CHAR(64) NOT NULL,
+          attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+          expires_at DATETIME NOT NULL,
+          used_at DATETIME NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uniq_donor_reset_token (token_hash),
+          KEY idx_donor_reset_user (user_id),
+          KEY idx_donor_reset_expires (expires_at),
+          CONSTRAINT fk_donor_reset_user FOREIGN KEY (user_id)
+            REFERENCES donor_users(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      if (!existingSubCols.has('donor_user_id')) {
+        await dbPool!.query(`ALTER TABLE wompi_subscriptions ADD COLUMN donor_user_id BIGINT UNSIGNED NULL`);
+        await dbPool!.query(`ALTER TABLE wompi_subscriptions ADD KEY idx_donor_user_id (donor_user_id)`);
+      }
     })().catch((err) => {
       dbSchemaPromise = null;
       throw err;
@@ -778,7 +835,266 @@ interface SubscriptionRow extends RowDataPacket {
   retry_deadline_at: Date | string | null;
   last_notified_at: Date | string | null;
   last_error: string | null;
+  donor_user_id: number | null;
   created_at: Date | string;
+}
+
+interface DonorUserRow extends RowDataPacket {
+  id: number;
+  first_names: string;
+  last_names: string;
+  document_type: 'CC' | 'CE' | 'TI' | 'PA' | 'NIT' | 'PPT';
+  document_number: string;
+  email: string;
+  phone: string;
+  password_hash: string;
+  status: 'ACTIVE' | 'UNLINKED';
+  unlinked_at: Date | string | null;
+  last_login_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+const ALLOWED_DOCUMENT_TYPES = new Set(['CC', 'CE', 'TI', 'PA', 'NIT', 'PPT']);
+const DONOR_SESSION_TTL_DAYS = 7;
+const authAttemptBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkAuthRateLimit(ipKey: string, maxAttempts = 20, windowMs = 15 * 60 * 1000): boolean {
+  const now = Date.now();
+  const current = authAttemptBuckets.get(ipKey);
+  if (!current || current.resetAt <= now) {
+    authAttemptBuckets.set(ipKey, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (current.count >= maxAttempts) {
+    return false;
+  }
+  current.count += 1;
+  return true;
+}
+
+function hashPassword(plainPassword: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plainPassword, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(plainPassword: string, storedHash: string): boolean {
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, saltHex, hashHex] = parts;
+  if (!saltHex || !hashHex) return false;
+  try {
+    const derived = crypto.scryptSync(plainPassword, saltHex, 64);
+    const expected = Buffer.from(hashHex, 'hex');
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function hashSessionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function extractBearerToken(req: express.Request): string {
+  const header = (req.get('authorization') || '').trim();
+  if (!header.toLowerCase().startsWith('bearer ')) return '';
+  const token = header.slice(7).trim();
+  return /^[a-f0-9]{64}$/.test(token) ? token : '';
+}
+
+function serializeDonorUser(row: DonorUserRow) {
+  return {
+    id: Number(row.id),
+    firstNames: row.first_names,
+    lastNames: row.last_names,
+    fullName: `${row.first_names} ${row.last_names}`.trim(),
+    documentType: row.document_type,
+    documentNumber: row.document_number,
+    email: row.email,
+    phone: row.phone,
+    status: row.status,
+    unlinkedAt: row.unlinked_at,
+    lastLoginAt: row.last_login_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function validateDonorProfileFields(body: Record<string, unknown>) {
+  const firstNames = typeof body.firstNames === 'string' ? body.firstNames.trim().replace(/\s+/g, ' ').slice(0, 120) : '';
+  const lastNames = typeof body.lastNames === 'string' ? body.lastNames.trim().replace(/\s+/g, ' ').slice(0, 120) : '';
+  const documentType = typeof body.documentType === 'string' ? body.documentType.trim().toUpperCase() : '';
+  const documentNumber =
+    typeof body.documentNumber === 'string'
+      ? body.documentNumber.trim().replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 40)
+      : '';
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 160) : '';
+  const phone = typeof body.phone === 'string' ? body.phone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 30) : '';
+  const phoneDigits = phone.replace(/\D/g, '');
+
+  if (firstNames.length < 2) {
+    return { error: 'Ingresa tus nombres (mínimo 2 caracteres).' };
+  }
+  if (lastNames.length < 2) {
+    return { error: 'Ingresa tus apellidos (mínimo 2 caracteres).' };
+  }
+  if (!ALLOWED_DOCUMENT_TYPES.has(documentType)) {
+    return { error: 'Selecciona un tipo de documento válido (CC, CE, TI, PA, NIT o PPT).' };
+  }
+  if (documentNumber.length < 4) {
+    return { error: 'Ingresa un número de documento válido.' };
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { error: 'Ingresa un correo electrónico válido.' };
+  }
+  if (phoneDigits.length < 7 || phoneDigits.length > 15) {
+    return { error: 'Ingresa un número de teléfono válido (entre 7 y 15 dígitos).' };
+  }
+
+  return {
+    data: {
+      firstNames,
+      lastNames,
+      documentType: documentType as DonorUserRow['document_type'],
+      documentNumber,
+      email,
+      phone,
+    },
+  };
+}
+
+async function createDonorSession(pool: Pool, userId: number): Promise<string> {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = hashSessionToken(rawToken);
+  const expiresAt = toMysqlUtcDateTime(new Date(Date.now() + DONOR_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000));
+  await pool.execute(
+    `DELETE FROM donor_sessions WHERE expires_at <= UTC_TIMESTAMP()`
+  ).catch(() => {});
+  await pool.execute(
+    `INSERT INTO donor_sessions (user_id, token_hash, expires_at) VALUES (?, ?, ?)`,
+    [userId, tokenHash, expiresAt]
+  );
+  return rawToken;
+}
+
+async function getAuthenticatedDonor(req: express.Request): Promise<{ pool: Pool; user: DonorUserRow; tokenHash: string } | null> {
+  if (!getDbConfig()) return null;
+  const rawToken = extractBearerToken(req);
+  if (!rawToken) return null;
+  const pool = await getReadyDbPool();
+  if (!pool) return null;
+  const tokenHash = hashSessionToken(rawToken);
+  const [rows] = await pool.execute<DonorUserRow[]>(
+    `SELECT u.id, u.first_names, u.last_names, u.document_type, u.document_number,
+            u.email, u.phone, u.password_hash, u.status, u.unlinked_at,
+            u.last_login_at, u.created_at, u.updated_at
+     FROM donor_sessions s
+     INNER JOIN donor_users u ON u.id = s.user_id
+     WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP()
+     LIMIT 1`,
+    [tokenHash]
+  );
+  const user = rows[0];
+  if (!user || user.status !== 'ACTIVE') return null;
+  return { pool, user, tokenHash };
+}
+
+async function linkUnassignedSubscriptionsToDonor(pool: Pool, userId: number, email: string): Promise<void> {
+  await pool.execute(
+    `UPDATE wompi_subscriptions
+     SET donor_user_id = ?
+     WHERE donor_user_id IS NULL AND LOWER(customer_email) = ?`,
+    [userId, email.toLowerCase()]
+  );
+}
+
+async function fetchDonorSubscriptionsWithCharges(pool: Pool, user: DonorUserRow) {
+  const [subs] = await pool.execute<SubscriptionRow[]>(
+    `SELECT id, payment_source_id, source_type, masked_label, customer_name, customer_email,
+            donation_type, amount_cop, frequency, installments, status, environment,
+            next_charge_at, last_charged_at, last_tx_id, last_tx_status, last_tx_reference,
+            failed_attempts, failure_category, last_paid_period_key, current_cycle_key,
+            retry_deadline_at, last_notified_at, last_error, donor_user_id, created_at
+     FROM wompi_subscriptions
+     WHERE donor_user_id = ?
+        OR (donor_user_id IS NULL AND LOWER(customer_email) = ?)
+     ORDER BY created_at DESC
+     LIMIT 50`,
+    [user.id, user.email.toLowerCase()]
+  );
+
+  if (subs.length === 0) return [];
+
+  const subIds = subs.map((s) => Number(s.id));
+  const placeholders = subIds.map(() => '?').join(',');
+  const [chargeRows] = await pool.execute<RowDataPacket[]>(
+    `SELECT id, subscription_id, tx_id, reference, amount_in_cents, currency, status,
+            status_message, trigger_source, period_key, created_at
+     FROM wompi_subscription_charges
+     WHERE subscription_id IN (${placeholders})
+     ORDER BY created_at DESC
+     LIMIT 100`,
+    subIds
+  );
+
+  const chargesBySub = new Map<number, Array<{
+    id: number;
+    txId: string;
+    reference: string;
+    amountCOP: number;
+    status: string;
+    statusMessage: string | null;
+    triggerSource: string;
+    periodKey: string | null;
+    createdAt: Date | string;
+  }>>();
+
+  for (const c of chargeRows) {
+    const sid = Number(c.subscription_id);
+    if (!chargesBySub.has(sid)) chargesBySub.set(sid, []);
+    const list = chargesBySub.get(sid)!;
+    if (list.length < 10) {
+      list.push({
+        id: Number(c.id),
+        txId: String(c.tx_id),
+        reference: String(c.reference),
+        amountCOP: Math.round(Number(c.amount_in_cents || 0) / 100),
+        status: String(c.status),
+        statusMessage: c.status_message ? String(c.status_message) : null,
+        triggerSource: String(c.trigger_source),
+        periodKey: c.period_key ? String(c.period_key) : null,
+        createdAt: c.created_at,
+      });
+    }
+  }
+
+  return subs.map((s) => ({
+    id: Number(s.id),
+    paymentSourceId: s.payment_source_id,
+    sourceType: s.source_type,
+    maskedLabel: s.masked_label,
+    customerName: s.customer_name,
+    customerEmail: s.customer_email,
+    donationType: s.donation_type,
+    amountCOP: Number(s.amount_cop),
+    frequency: s.frequency,
+    installments: Number(s.installments || 1),
+    status: s.status,
+    environment: s.environment,
+    nextChargeAt: s.next_charge_at,
+    lastChargedAt: s.last_charged_at,
+    lastTxId: s.last_tx_id,
+    lastTxStatus: s.last_tx_status,
+    lastTxReference: s.last_tx_reference,
+    failedAttempts: Number(s.failed_attempts || 0),
+    failureCategory: s.failure_category,
+    retryDeadlineAt: s.retry_deadline_at,
+    lastError: s.last_error,
+    createdAt: s.created_at,
+    charges: chargesBySub.get(Number(s.id)) || [],
+  }));
 }
 
 function sanitizeHttpsUrl(urlValue: unknown): string {
@@ -908,13 +1224,616 @@ async function startServer() {
     if (allowedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       if (req.method === 'OPTIONS') {
         return res.status(204).end();
       }
     }
     return next();
+  });
+
+  // =========================================================================
+  // DONOR USER PROFILE & SELF-SERVICE RECURRING SUBSCRIPTION MANAGEMENT (MySQL)
+  // =========================================================================
+
+  app.post('/api/donor-auth/register', async (req, res) => {
+    const ipKey = `reg:${req.ip || 'unknown'}`;
+    if (!checkAuthRateLimit(ipKey, 15, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Demasiados intentos. Espera unos minutos e intenta de nuevo.' });
+    }
+    if (!getDbConfig()) {
+      return res.status(503).json({
+        error: 'La base de datos MySQL no está configurada en este entorno.',
+      });
+    }
+
+    const validation = validateDonorProfileFields(req.body ?? {});
+    if ('error' in validation) {
+      return res.status(400).json({ error: validation.error });
+    }
+    const { firstNames, lastNames, documentType, documentNumber, email, phone } = validation.data;
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (password.length < 8 || password.length > 128) {
+      return res.status(400).json({ error: 'La contraseña debe tener entre 8 y 128 caracteres.' });
+    }
+
+    try {
+      const pool = await getReadyDbPool();
+      if (!pool) return res.status(503).json({ error: 'Base de datos no disponible.' });
+
+      const [existing] = await pool.execute<RowDataPacket[]>(
+        `SELECT email, document_type, document_number FROM donor_users
+         WHERE email = ? OR REPLACE(REPLACE(REPLACE(document_number, '.', ''), '-', ''), ' ', '') = ?
+         LIMIT 1`,
+        [email, documentNumber]
+      );
+      if (existing.length > 0) {
+        const match = existing[0];
+        if (String(match.email).toLowerCase() === email) {
+          return res.status(409).json({ error: 'Ya existe una cuenta registrada con este correo electrónico.' });
+        }
+        return res.status(409).json({ error: 'Ya existe una cuenta registrada con este número de cédula o documento.' });
+      }
+
+      const passwordHash = hashPassword(password);
+      const [insertRes] = await pool.execute<ResultSetHeader>(
+        `INSERT INTO donor_users
+          (first_names, last_names, document_type, document_number, email, phone, password_hash, status, last_login_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', UTC_TIMESTAMP())`,
+        [firstNames, lastNames, documentType, documentNumber, email, phone, passwordHash]
+      );
+      const userId = insertRes.insertId;
+
+      // Link any previous recurring subscriptions with matching email that aren't bound to another account
+      await linkUnassignedSubscriptionsToDonor(pool, userId, email);
+
+      const sessionToken = await createDonorSession(pool, userId);
+      const [userRows] = await pool.execute<DonorUserRow[]>(
+        `SELECT id, first_names, last_names, document_type, document_number,
+                email, phone, password_hash, status, unlinked_at,
+                last_login_at, created_at, updated_at
+         FROM donor_users WHERE id = ? LIMIT 1`,
+        [userId]
+      );
+      const user = userRows[0];
+      const subscriptions = await fetchDonorSubscriptionsWithCharges(pool, user);
+
+      return res.status(201).json({
+        sessionToken,
+        user: serializeDonorUser(user),
+        subscriptions,
+      });
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({ error: 'El correo o documento ya se encuentra registrado.' });
+      }
+      console.error('Donor register error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible crear tu perfil en este momento.' });
+    }
+  });
+
+  app.post('/api/donor-auth/login', async (req, res) => {
+    const ipKey = `login:${req.ip || 'unknown'}`;
+    if (!checkAuthRateLimit(ipKey, 20, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Demasiados intentos de inicio de sesión. Espera unos minutos.' });
+    }
+    if (!getDbConfig()) {
+      return res.status(503).json({
+        error: 'La base de datos MySQL no está configurada en este entorno.',
+      });
+    }
+
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 160) : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password) {
+      return res.status(400).json({ error: 'Ingresa tu correo electrónico y contraseña.' });
+    }
+
+    try {
+      const pool = await getReadyDbPool();
+      if (!pool) return res.status(503).json({ error: 'Base de datos no disponible.' });
+
+      const [rows] = await pool.execute<DonorUserRow[]>(
+        `SELECT id, first_names, last_names, document_type, document_number,
+                email, phone, password_hash, status, unlinked_at,
+                last_login_at, created_at, updated_at
+         FROM donor_users WHERE email = ? LIMIT 1`,
+        [email]
+      );
+      const user = rows[0];
+      if (!user || !verifyPassword(password, user.password_hash)) {
+        return res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
+      }
+
+      if (user.status === 'UNLINKED') {
+        return res.status(403).json({
+          accountUnlinked: true,
+          error: 'Esta cuenta se encuentra desvinculada. Todos tus cobros recurrentes fueron cancelados. Si deseas volver, puedes reactivar tu perfil.',
+        });
+      }
+
+      await pool.execute(
+        `UPDATE donor_users SET last_login_at = UTC_TIMESTAMP() WHERE id = ?`,
+        [user.id]
+      );
+      await linkUnassignedSubscriptionsToDonor(pool, Number(user.id), user.email);
+      const sessionToken = await createDonorSession(pool, Number(user.id));
+      const subscriptions = await fetchDonorSubscriptionsWithCharges(pool, user);
+
+      return res.json({
+        sessionToken,
+        user: serializeDonorUser(user),
+        subscriptions,
+      });
+    } catch (err) {
+      console.error('Donor login error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible iniciar sesión en este momento.' });
+    }
+  });
+
+  app.post('/api/donor-auth/reactivate', async (req, res) => {
+    const ipKey = `reactivate:${req.ip || 'unknown'}`;
+    if (!checkAuthRateLimit(ipKey, 10, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Demasiados intentos. Espera unos minutos.' });
+    }
+    if (!getDbConfig()) {
+      return res.status(503).json({ error: 'Base de datos MySQL no configurada.' });
+    }
+
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 160) : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password) {
+      return res.status(400).json({ error: 'Ingresa tu correo y contraseña para reactivar tu perfil.' });
+    }
+
+    try {
+      const pool = await getReadyDbPool();
+      if (!pool) return res.status(503).json({ error: 'Base de datos no disponible.' });
+
+      const [rows] = await pool.execute<DonorUserRow[]>(
+        `SELECT id, first_names, last_names, document_type, document_number,
+                email, phone, password_hash, status, unlinked_at,
+                last_login_at, created_at, updated_at
+         FROM donor_users WHERE email = ? LIMIT 1`,
+        [email]
+      );
+      const user = rows[0];
+      if (!user || !verifyPassword(password, user.password_hash)) {
+        return res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
+      }
+
+      await pool.execute(
+        `UPDATE donor_users SET status = 'ACTIVE', unlinked_at = NULL, last_login_at = UTC_TIMESTAMP() WHERE id = ?`,
+        [user.id]
+      );
+      user.status = 'ACTIVE';
+      user.unlinked_at = null;
+      const sessionToken = await createDonorSession(pool, Number(user.id));
+      const subscriptions = await fetchDonorSubscriptionsWithCharges(pool, user);
+
+      return res.json({
+        sessionToken,
+        user: serializeDonorUser(user),
+        subscriptions,
+      });
+    } catch (err) {
+      console.error('Donor reactivate error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible reactivar el perfil.' });
+    }
+  });
+
+  app.post('/api/donor-auth/logout', async (req, res) => {
+    try {
+      const rawToken = extractBearerToken(req);
+      if (rawToken && getDbConfig()) {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          await pool.execute(`DELETE FROM donor_sessions WHERE token_hash = ?`, [hashSessionToken(rawToken)]);
+        }
+      }
+    } catch {
+      // Ignore logout cleanup error
+    }
+    return res.json({ loggedOut: true });
+  });
+
+  app.get('/api/donor-auth/me', async (req, res) => {
+    try {
+      const auth = await getAuthenticatedDonor(req);
+      if (!auth) {
+        return res.status(401).json({ error: 'Sesión no válida o expirada.' });
+      }
+      const subscriptions = await fetchDonorSubscriptionsWithCharges(auth.pool, auth.user);
+      return res.json({
+        user: serializeDonorUser(auth.user),
+        subscriptions,
+      });
+    } catch (err) {
+      console.error('Donor me error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible cargar tu perfil.' });
+    }
+  });
+
+  app.put('/api/donor-auth/profile', async (req, res) => {
+    try {
+      const auth = await getAuthenticatedDonor(req);
+      if (!auth) {
+        return res.status(401).json({ error: 'Sesión no válida o expirada.' });
+      }
+
+      const validation = validateDonorProfileFields(req.body ?? {});
+      if ('error' in validation) {
+        return res.status(400).json({ error: validation.error });
+      }
+      const { firstNames, lastNames, documentType, documentNumber, email, phone } = validation.data;
+
+      const [dups] = await auth.pool.execute<RowDataPacket[]>(
+        `SELECT email, document_type, document_number FROM donor_users
+         WHERE id <> ? AND (email = ? OR REPLACE(REPLACE(REPLACE(document_number, '.', ''), '-', ''), ' ', '') = ?)
+         LIMIT 1`,
+        [auth.user.id, email, documentNumber]
+      );
+      if (dups.length > 0) {
+        if (String(dups[0].email).toLowerCase() === email) {
+          return res.status(409).json({ error: 'Ese correo electrónico ya pertenece a otra cuenta.' });
+        }
+        return res.status(409).json({ error: 'Ese número de cédula o documento ya pertenece a otra cuenta.' });
+      }
+
+      const previousEmail = auth.user.email.toLowerCase();
+      await auth.pool.execute(
+        `UPDATE donor_users
+         SET first_names = ?, last_names = ?, document_type = ?, document_number = ?, email = ?, phone = ?
+         WHERE id = ?`,
+        [firstNames, lastNames, documentType, documentNumber, email, phone, auth.user.id]
+      );
+
+      // Keep linked subscriptions aligned with the donor's updated name/email
+      const fullName = `${firstNames} ${lastNames}`.trim().slice(0, 120);
+      await auth.pool.execute(
+        `UPDATE wompi_subscriptions
+         SET customer_name = ?, customer_email = ?, donor_user_id = ?
+         WHERE donor_user_id = ? OR (donor_user_id IS NULL AND LOWER(customer_email) = ?)`,
+        [fullName, email, auth.user.id, auth.user.id, previousEmail]
+      );
+
+      const [updatedRows] = await auth.pool.execute<DonorUserRow[]>(
+        `SELECT id, first_names, last_names, document_type, document_number,
+                email, phone, password_hash, status, unlinked_at,
+                last_login_at, created_at, updated_at
+         FROM donor_users WHERE id = ? LIMIT 1`,
+        [auth.user.id]
+      );
+      const updatedUser = updatedRows[0];
+      const subscriptions = await fetchDonorSubscriptionsWithCharges(auth.pool, updatedUser);
+
+      return res.json({
+        user: serializeDonorUser(updatedUser),
+        subscriptions,
+      });
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({ error: 'El correo o documento ya está registrado en otra cuenta.' });
+      }
+      console.error('Donor profile update error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible actualizar tus datos.' });
+    }
+  });
+
+  app.put('/api/donor-auth/password', async (req, res) => {
+    try {
+      const auth = await getAuthenticatedDonor(req);
+      if (!auth) {
+        return res.status(401).json({ error: 'Sesión no válida o expirada.' });
+      }
+      const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      if (!currentPassword || !verifyPassword(currentPassword, auth.user.password_hash)) {
+        return res.status(403).json({ error: 'La contraseña actual no es correcta.' });
+      }
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        return res.status(400).json({ error: 'La nueva contraseña debe tener entre 8 y 128 caracteres.' });
+      }
+
+      const nextHash = hashPassword(newPassword);
+      await auth.pool.execute(`UPDATE donor_users SET password_hash = ? WHERE id = ?`, [nextHash, auth.user.id]);
+      await auth.pool.execute(
+        `DELETE FROM donor_sessions WHERE user_id = ? AND token_hash <> ?`,
+        [auth.user.id, auth.tokenHash]
+      );
+
+      return res.json({ updated: true });
+    } catch (err) {
+      console.error('Donor password update error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible cambiar la contraseña.' });
+    }
+  });
+
+  app.post('/api/donor-auth/forgot-password', async (req, res) => {
+    const ipKey = `forgot:${req.ip || 'unknown'}`;
+    if (!checkAuthRateLimit(ipKey, 8, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Demasiados intentos de recuperación. Espera unos minutos.' });
+    }
+    if (!getDbConfig()) {
+      return res.status(503).json({
+        error: 'La base de datos MySQL no está configurada en este entorno.',
+      });
+    }
+
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 160) : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'Ingresa un correo electrónico válido.' });
+    }
+
+    const smtp = getSmtpConfig();
+    const transporter = getSmtpTransporter();
+    if (!smtp.configured || !transporter) {
+      return res.json({
+        requested: true,
+        smtpConfigured: false,
+        message:
+          'El envío automático de correos aún no está configurado en el servidor. Mientras activamos el correo institucional, puedes solicitar el restablecimiento por WhatsApp con Tesorería.',
+      });
+    }
+
+    const neutralResponse = {
+      requested: true,
+      smtpConfigured: true,
+      message:
+        'Si este correo está registrado, enviamos un código de 6 dígitos y un enlace de recuperación (válidos por 30 minutos). Revisa también tu carpeta de spam.',
+    };
+
+    try {
+      const pool = await getReadyDbPool();
+      if (!pool) return res.status(503).json({ error: 'Base de datos no disponible.' });
+
+      const [rows] = await pool.execute<DonorUserRow[]>(
+        `SELECT id, first_names, email, status FROM donor_users WHERE email = ? LIMIT 1`,
+        [email]
+      );
+      const user = rows[0];
+      if (!user) {
+        return res.json(neutralResponse);
+      }
+
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = hashSessionToken(rawToken);
+      const recoveryCode = String(crypto.randomInt(100000, 1000000));
+      const codeHash = hashSessionToken(`${user.email.toLowerCase()}:${recoveryCode}`);
+      const expiresAt = toMysqlUtcDateTime(new Date(Date.now() + 30 * 60 * 1000));
+
+      // Invalidate previous unused reset tokens for this user
+      await pool.execute(
+        `DELETE FROM donor_password_resets WHERE user_id = ? OR expires_at <= UTC_TIMESTAMP()`,
+        [user.id]
+      );
+      await pool.execute(
+        `INSERT INTO donor_password_resets (user_id, token_hash, code_hash, expires_at)
+         VALUES (?, ?, ?, ?)`,
+        [user.id, tokenHash, codeHash, expiresAt]
+      );
+
+      const donateUrl = getDonatePagePublicUrl();
+      const resetUrl = `${donateUrl}?resetToken=${encodeURIComponent(rawToken)}`;
+      const subject = 'Recuperación de contraseña · Iglesia En el Lugar Santísimo';
+      const textBody =
+        `Hola ${user.first_names},\n\n` +
+        `Recibimos una solicitud para restablecer la contraseña de tu perfil de donante.\n\n` +
+        `Tu código de recuperación es: ${recoveryCode}\n\n` +
+        `También puedes abrir este enlace directo (válido por 30 minutos):\n${resetUrl}\n\n` +
+        `Si no realizaste esta solicitud, puedes ignorar este mensaje.\n\n` +
+        `Dios te bendiga,\nIglesia En el Lugar Santísimo`;
+
+      const htmlBody =
+        `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#1e293b;line-height:1.5;">` +
+        `<div style="background:#306692;color:#ffffff;padding:20px 24px;border-radius:12px 12px 0 0;">` +
+        `<h2 style="margin:0;font-size:18px;">Recuperación de contraseña</h2>` +
+        `</div>` +
+        `<div style="border:1px solid #e2e8f0;border-top:none;padding:24px;border-radius:0 0 12px 12px;">` +
+        `<p>Hola <strong>${escapeHtml(user.first_names)}</strong>,</p>` +
+        `<p>Recibimos una solicitud para restablecer la contraseña de tu perfil de donante.</p>` +
+        `<div style="background:#f0f6fd;border:1px solid #cbd5e1;border-radius:10px;padding:14px 18px;text-align:center;margin:18px 0;">` +
+        `<p style="margin:0 0 4px;font-size:12px;color:#475569;">Código de recuperación (válido por 30 minutos)</p>` +
+        `<p style="margin:0;font-size:26px;font-weight:bold;letter-spacing:4px;color:#306692;">${escapeHtml(recoveryCode)}</p>` +
+        `</div>` +
+        `<p style="margin:20px 0;"><a href="${escapeHtml(resetUrl)}" style="display:inline-block;background:#306692;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:bold;">Restablecer contraseña</a></p>` +
+        `<p style="font-size:12px;color:#64748b;">Si no solicitaste este cambio, ignora este correo. Tu cuenta sigue segura.</p>` +
+        `</div></div>`;
+
+      await transporter.sendMail({
+        from: smtp.from,
+        to: user.email,
+        subject,
+        text: textBody,
+        html: htmlBody,
+      });
+
+      return res.json(neutralResponse);
+    } catch (err) {
+      console.error('Donor forgot-password error:', err instanceof Error ? err.message : err);
+      return res.json(neutralResponse);
+    }
+  });
+
+  app.post('/api/donor-auth/reset-password', async (req, res) => {
+    const ipKey = `reset:${req.ip || 'unknown'}`;
+    if (!checkAuthRateLimit(ipKey, 12, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Demasiados intentos. Espera unos minutos.' });
+    }
+    if (!getDbConfig()) {
+      return res.status(503).json({
+        error: 'La base de datos MySQL no está configurada en este entorno.',
+      });
+    }
+
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 160) : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.replace(/\D/g, '').slice(0, 6) : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return res.status(400).json({ error: 'La nueva contraseña debe tener entre 8 y 128 caracteres.' });
+    }
+    if (!token && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || code.length !== 6)) {
+      return res.status(400).json({
+        error: 'Ingresa tu correo y el código de 6 dígitos (o abre el enlace enviado a tu correo).',
+      });
+    }
+
+    try {
+      const pool = await getReadyDbPool();
+      if (!pool) return res.status(503).json({ error: 'Base de datos no disponible.' });
+
+      interface ResetRow extends RowDataPacket {
+        id: number;
+        user_id: number;
+        code_hash: string;
+        attempts: number;
+      }
+
+      let resetRow: ResetRow | undefined;
+
+      if (token) {
+        if (!/^[a-f0-9]{64}$/.test(token)) {
+          return res.status(400).json({ error: 'El enlace de recuperación no es válido o expiró.' });
+        }
+        const tokenHash = hashSessionToken(token);
+        const [rows] = await pool.execute<ResetRow[]>(
+          `SELECT id, user_id, code_hash, attempts
+           FROM donor_password_resets
+           WHERE token_hash = ? AND used_at IS NULL AND expires_at > UTC_TIMESTAMP()
+           LIMIT 1`,
+          [tokenHash]
+        );
+        resetRow = rows[0];
+        if (!resetRow) {
+          return res.status(400).json({ error: 'El enlace de recuperación no es válido o ya expiró. Solicita uno nuevo.' });
+        }
+      } else {
+        const [rows] = await pool.execute<ResetRow[]>(
+          `SELECT r.id, r.user_id, r.code_hash, r.attempts
+           FROM donor_password_resets r
+           INNER JOIN donor_users u ON u.id = r.user_id
+           WHERE u.email = ? AND r.used_at IS NULL AND r.expires_at > UTC_TIMESTAMP()
+           ORDER BY r.created_at DESC
+           LIMIT 1`,
+          [email]
+        );
+        resetRow = rows[0];
+        if (!resetRow) {
+          return res.status(400).json({ error: 'Código inválido o expirado. Solicita un nuevo código.' });
+        }
+        if (Number(resetRow.attempts) >= 5) {
+          return res.status(429).json({ error: 'Superaste el límite de intentos para este código. Solicita uno nuevo.' });
+        }
+        const providedCodeHash = hashSessionToken(`${email}:${code}`);
+        const a = Buffer.from(providedCodeHash, 'hex');
+        const b = Buffer.from(String(resetRow.code_hash), 'hex');
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+          await pool.execute(
+            `UPDATE donor_password_resets SET attempts = attempts + 1 WHERE id = ?`,
+            [resetRow.id]
+          );
+          return res.status(400).json({ error: 'El código de recuperación no coincide.' });
+        }
+      }
+
+      const nextPasswordHash = hashPassword(newPassword);
+      await pool.execute(
+        `UPDATE donor_users SET password_hash = ? WHERE id = ?`,
+        [nextPasswordHash, resetRow.user_id]
+      );
+      await pool.execute(
+        `UPDATE donor_password_resets SET used_at = UTC_TIMESTAMP() WHERE id = ?`,
+        [resetRow.id]
+      );
+      await pool.execute(
+        `DELETE FROM donor_sessions WHERE user_id = ?`,
+        [resetRow.user_id]
+      );
+
+      return res.json({ reset: true });
+    } catch (err) {
+      console.error('Donor reset-password error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible restablecer la contraseña.' });
+    }
+  });
+
+  app.post('/api/donor-auth/subscriptions/:paymentSourceId/cancel', async (req, res) => {
+    try {
+      const auth = await getAuthenticatedDonor(req);
+      if (!auth) {
+        return res.status(401).json({ error: 'Sesión no válida o expirada.' });
+      }
+      const paymentSourceId = (req.params.paymentSourceId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(paymentSourceId)) {
+        return res.status(400).json({ error: 'Identificador de suscripción inválido.' });
+      }
+
+      const [updateRes] = await auth.pool.execute<ResultSetHeader>(
+        `UPDATE wompi_subscriptions
+         SET status = 'CANCELLED',
+             processing_until = NULL,
+             retry_deadline_at = NULL,
+             last_error = 'Desvinculado por el donante desde su perfil'
+         WHERE payment_source_id = ?
+           AND (donor_user_id = ? OR (donor_user_id IS NULL AND LOWER(customer_email) = ?))`,
+        [paymentSourceId, auth.user.id, auth.user.email.toLowerCase()]
+      );
+
+      if (updateRes.affectedRows === 0) {
+        return res.status(404).json({ error: 'No se encontró una suscripción vinculada a tu cuenta con ese identificador.' });
+      }
+
+      const subscriptions = await fetchDonorSubscriptionsWithCharges(auth.pool, auth.user);
+      return res.json({ cancelled: true, paymentSourceId, subscriptions });
+    } catch (err) {
+      console.error('Donor cancel subscription error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible desvincular este medio de pago.' });
+    }
+  });
+
+  app.post('/api/donor-auth/unlink', async (req, res) => {
+    try {
+      const auth = await getAuthenticatedDonor(req);
+      if (!auth) {
+        return res.status(401).json({ error: 'Sesión no válida o expirada.' });
+      }
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (!password || !verifyPassword(password, auth.user.password_hash)) {
+        return res.status(403).json({ error: 'Confirma tu contraseña actual para desvincular tu cuenta.' });
+      }
+
+      const [cancelRes] = await auth.pool.execute<ResultSetHeader>(
+        `UPDATE wompi_subscriptions
+         SET status = 'CANCELLED',
+             processing_until = NULL,
+             retry_deadline_at = NULL,
+             last_error = 'Cuenta desvinculada por el donante'
+         WHERE (donor_user_id = ? OR (donor_user_id IS NULL AND LOWER(customer_email) = ?))
+           AND status IN ('ACTIVE', 'RETRYING', 'NEEDS_UPDATE', 'PAUSED')`,
+        [auth.user.id, auth.user.email.toLowerCase()]
+      );
+
+      await auth.pool.execute(
+        `UPDATE donor_users
+         SET status = 'UNLINKED', unlinked_at = UTC_TIMESTAMP()
+         WHERE id = ?`,
+        [auth.user.id]
+      );
+      await auth.pool.execute(`DELETE FROM donor_sessions WHERE user_id = ?`, [auth.user.id]);
+
+      return res.json({
+        unlinked: true,
+        cancelledSubscriptions: cancelRes.affectedRows || 0,
+      });
+    } catch (err) {
+      console.error('Donor unlink account error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible desvincular tu cuenta.' });
+    }
   });
 
   app.get('/api/wompi/status', (_req, res) => {
@@ -1344,14 +2263,17 @@ async function startServer() {
               replacedPreviousCount = replaceRes.affectedRows || 0;
             }
 
+            const authenticatedDonor = await getAuthenticatedDonor(req).catch(() => null);
+            const boundDonorUserId = authenticatedDonor ? Number(authenticatedDonor.user.id) : null;
+
             const [upsertRes] = await pool.execute<ResultSetHeader>(
               `INSERT INTO wompi_subscriptions
                 (payment_source_id, source_type, masked_label, customer_name, customer_email,
                  donation_type, amount_cop, frequency, installments, status, environment,
                  next_charge_at, last_charged_at, last_tx_id, last_tx_status, last_tx_reference,
                  failed_attempts, failure_category, last_paid_period_key, current_cycle_key,
-                 first_failed_at, retry_deadline_at, last_error)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 first_failed_at, retry_deadline_at, last_error, donor_user_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON DUPLICATE KEY UPDATE
                  masked_label = VALUES(masked_label),
                  customer_name = VALUES(customer_name),
@@ -1373,6 +2295,7 @@ async function startServer() {
                  first_failed_at = VALUES(first_failed_at),
                  retry_deadline_at = VALUES(retry_deadline_at),
                  last_error = VALUES(last_error),
+                 donor_user_id = COALESCE(VALUES(donor_user_id), donor_user_id),
                  processing_until = NULL`,
               [
                 paymentSourceId,
@@ -1399,6 +2322,7 @@ async function startServer() {
                   ? toMysqlUtcDateTime(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000))
                   : null,
                 isHardFail ? txStatusMessage.slice(0, 240) || txStatus : null,
+                boundDonorUserId,
               ]
             );
 

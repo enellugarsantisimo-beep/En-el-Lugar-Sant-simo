@@ -4,6 +4,11 @@ import { PageId } from '../types';
 import { CHURCH_INFO, DONATE_SECTION_DATA } from '../data/churchData';
 import { useLanguage } from '../context/LanguageContext';
 import {
+  DonorProfileSection,
+  type DonorUser,
+  type DonorSubscription,
+} from '../components/donate/DonorProfileSection';
+import {
   Heart,
   Copy,
   Check,
@@ -135,6 +140,11 @@ export const DonatePage: React.FC<DonatePageProps> = ({
   >('checking');
   const [canTokenize, setCanTokenize] = useState(false);
   const [autoBillingActive, setAutoBillingActive] = useState(false);
+  const [dbConfigured, setDbConfigured] = useState<boolean | null>(null);
+  const [donorSessionToken, setDonorSessionToken] = useState<string | null>(null);
+  const [donorUser, setDonorUser] = useState<DonorUser | null>(null);
+  const [donorSubscriptions, setDonorSubscriptions] = useState<DonorSubscription[]>([]);
+  const [resetTokenFromUrl, setResetTokenFromUrl] = useState<string | null>(null);
   const [returningTx, setReturningTx] = useState<WompiTxStatus | null>(null);
   const wompiRedirectRef = useRef<HTMLAnchorElement>(null);
 
@@ -188,16 +198,19 @@ export const DonatePage: React.FC<DonatePageProps> = ({
         if (!res.ok || !contentType.includes('application/json')) {
           setWompiBackendStatus('no-backend');
           setCanTokenize(false);
+          setDbConfigured(false);
           return;
         }
         const data = (await res.json()) as {
           configured?: boolean;
           canTokenize?: boolean;
           autoBillingConfigured?: boolean;
+          dbConfigured?: boolean;
           environment?: 'sandbox' | 'production' | 'unconfigured';
         };
         setCanTokenize(Boolean(data.canTokenize));
         setAutoBillingActive(Boolean(data.autoBillingConfigured));
+        setDbConfigured(typeof data.dbConfigured === 'boolean' ? data.dbConfigured : null);
         if (data.configured && (data.environment === 'sandbox' || data.environment === 'production')) {
           setWompiBackendStatus(data.environment);
         } else {
@@ -208,6 +221,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
         setWompiBackendStatus('no-backend');
         setCanTokenize(false);
         setAutoBillingActive(false);
+        setDbConfigured(false);
       });
   }, []);
 
@@ -225,6 +239,14 @@ export const DonatePage: React.FC<DonatePageProps> = ({
           if (data && data.id) setReturningTx(data);
         })
         .catch(() => {});
+    }
+
+    const resetTok = searchParams.get('resetToken') || hashParams.get('resetToken');
+    if (resetTok && /^[a-f0-9]{64}$/.test(resetTok)) {
+      setResetTokenFromUrl(resetTok);
+      setTimeout(() => {
+        document.getElementById('perfil-donante')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 150);
     }
   }, []);
 
@@ -496,9 +518,13 @@ export const DonatePage: React.FC<DonatePageProps> = ({
         t('Registrando fuente de pago y procesando primera siembra...', 'Saving payment source and processing first donation...')
       );
 
+      const psHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (donorSessionToken) {
+        psHeaders.Authorization = `Bearer ${donorSessionToken}`;
+      }
       const psRes = await fetch(`${WOMPI_API_BASE}/api/wompi/payment-sources`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: psHeaders,
         body: JSON.stringify({
           type: tokenMethod,
           token: paymentMethodToken,
@@ -553,6 +579,21 @@ export const DonatePage: React.FC<DonatePageProps> = ({
         frequency: newPlan.frequency,
         autoBillingSaved: Boolean(psData.autoBillingSaved),
       });
+
+      if (donorSessionToken) {
+        fetch(`${WOMPI_API_BASE}/api/donor-auth/me`, {
+          headers: { Authorization: `Bearer ${donorSessionToken}` },
+          cache: 'no-store',
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((meData) => {
+            if (meData?.user && Array.isArray(meData.subscriptions)) {
+              setDonorUser(meData.user as DonorUser);
+              setDonorSubscriptions(meData.subscriptions as DonorSubscription[]);
+            }
+          })
+          .catch(() => {});
+      }
 
       // Clear sensitive card inputs immediately after tokenization
       setCardNumber('');
@@ -853,7 +894,7 @@ export const DonatePage: React.FC<DonatePageProps> = ({
       </section>
 
       {/* 2. PASARELA DE PAGO EN LÍNEA · WOMPI COLOMBIA (CON FRECUENCIA Y TOKENIZACIÓN) */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+      <section id="pasarela-wompi" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
         <div className="rounded-3xl bg-white border border-[#306692]/20 shadow-lg overflow-hidden">
           <div className="bg-[#306692] text-white p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -911,59 +952,92 @@ export const DonatePage: React.FC<DonatePageProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleWompiSubmit} className="space-y-5">
-              {/* Donation Category & Frequency Dropdown */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-end">
-                <div className="lg:col-span-7 space-y-2">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
-                    {t('Concepto de tu siembra', 'Donation purpose')}
-                  </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {WOMPI_DONATION_TYPES.map((typeOption) => (
-                      <button
-                        key={typeOption}
-                        type="button"
-                        onClick={() => setDonationType(typeOption)}
-                        className={`px-3 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                          donationType === typeOption
-                            ? 'bg-[#306692] border-[#306692] text-white shadow-sm'
-                            : 'bg-[#f0f6fd] border-[#306692]/20 text-[#306692] hover:bg-[#e3eef9]'
-                        }`}
-                      >
-                        {typeOption}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Recurring Frequency Dropdown */}
-                <div className="lg:col-span-5 space-y-2">
-                  <label
-                    htmlFor="donation-frequency"
-                    className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700"
-                  >
-                    <Repeat className="w-3.5 h-3.5 text-[#306692]" />
-                    <span>{t('Frecuencia de donación', 'Donation frequency')}</span>
-                  </label>
-                  <select
-                    id="donation-frequency"
-                    value={frequency}
-                    onChange={(e) => {
-                      setFrequency(e.target.value as DonationFrequency);
-                      setWompiError(null);
-                      setWompiResult(null);
-                      setRecurringSuccess(null);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-slate-800 bg-[#f0f6fd] border border-[#306692]/30 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692] cursor-pointer"
-                  >
-                    {FREQUENCY_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {lang === 'es' ? opt.labelEs : opt.labelEn}
-                      </option>
-                    ))}
-                  </select>
+            {/* Donation Category & Frequency Dropdown (outside payment <form> so embedded donor profile forms are never nested) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-end">
+              <div className="lg:col-span-7 space-y-2">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                  {t('Concepto de tu siembra', 'Donation purpose')}
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {WOMPI_DONATION_TYPES.map((typeOption) => (
+                    <button
+                      key={typeOption}
+                      type="button"
+                      onClick={() => setDonationType(typeOption)}
+                      className={`px-3 py-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                        donationType === typeOption
+                          ? 'bg-[#306692] border-[#306692] text-white shadow-sm'
+                          : 'bg-[#f0f6fd] border-[#306692]/20 text-[#306692] hover:bg-[#e3eef9]'
+                      }`}
+                    >
+                      {typeOption}
+                    </button>
+                  ))}
                 </div>
               </div>
+
+              {/* Recurring Frequency Dropdown */}
+              <div className="lg:col-span-5 space-y-2">
+                <label
+                  htmlFor="donation-frequency"
+                  className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700"
+                >
+                  <Repeat className="w-3.5 h-3.5 text-[#306692]" />
+                  <span>{t('Frecuencia de donación', 'Donation frequency')}</span>
+                </label>
+                <select
+                  id="donation-frequency"
+                  value={frequency}
+                  onChange={(e) => {
+                    setFrequency(e.target.value as DonationFrequency);
+                    setWompiError(null);
+                    setWompiResult(null);
+                    setRecurringSuccess(null);
+                  }}
+                  className="w-full px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-slate-800 bg-[#f0f6fd] border border-[#306692]/30 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692] cursor-pointer"
+                >
+                  {FREQUENCY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {lang === 'es' ? opt.labelEs : opt.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Donor Profile Ecosystem: ONLY shown when recurring frequency (15 days+) is chosen OR a password recovery link is opened */}
+            {(frequency !== 'once' || Boolean(resetTokenFromUrl)) && (
+              <DonorProfileSection
+                embedded
+                dbConfigured={dbConfigured}
+                sessionToken={donorSessionToken}
+                user={donorUser}
+                subscriptions={donorSubscriptions}
+                initialResetToken={resetTokenFromUrl}
+                onClearResetToken={() => {
+                  setResetTokenFromUrl(null);
+                  if (window.location.search.includes('resetToken=')) {
+                    const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+                    window.history.replaceState({}, '', cleanUrl);
+                  } else if (window.location.hash.includes('resetToken=')) {
+                    window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}#/dona`);
+                  }
+                }}
+                onAuthChange={(token, nextUser, nextSubs) => {
+                  setDonorSessionToken(token);
+                  setDonorUser(nextUser);
+                  setDonorSubscriptions(nextSubs);
+                  if (nextUser) {
+                    setDonorName(nextUser.fullName);
+                    setDonorEmail(nextUser.email);
+                    setDonorPhone(nextUser.phone);
+                  }
+                }}
+                onSubscriptionsChange={setDonorSubscriptions}
+              />
+            )}
+
+            <form onSubmit={handleWompiSubmit} className="space-y-5">
 
               {/* Amount Selection */}
               <div className="space-y-2">
@@ -1078,6 +1152,23 @@ export const DonatePage: React.FC<DonatePageProps> = ({
                               'Evaluamos el ciclo del 15 al 31 antes de cobrar (cobro el día 25 y reintentos del 25 al 30). Si un pago falla, te avisamos para actualizar tu método en los siguientes 15 días.',
                               'We evaluate the 15–31 cycle before charging (charged on the 25th, retried 25–30). If a charge fails, we notify you to update your method within 15 days.'
                             )}
+                      </p>
+                      <p className="text-[11px] text-slate-600 pt-1">
+                        {donorUser ? (
+                          <span className="font-semibold text-emerald-700">
+                            {t(
+                              `Paso 2 · Esta donación quedará vinculada a tu perfil (${donorUser.email}).`,
+                              `Step 2 · This donation will be linked to your profile (${donorUser.email}).`
+                            )}
+                          </span>
+                        ) : (
+                          <span>
+                            {t(
+                              'Paso 2 · Si creas o abres tu perfil en el Paso 1 arriba, podrás actualizar tus datos o desvincular tu método desde cualquier dispositivo.',
+                              'Step 2 · If you create or open your profile in Step 1 above, you can update details or unlink from any device.'
+                            )}
+                          </span>
+                        )}
                       </p>
                     </div>
 

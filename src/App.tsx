@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { PageId } from './types';
 import { LanguageProvider } from './context/LanguageContext';
+import { CartProvider } from './context/CartContext';
 import { Navbar } from './components/layout/Navbar';
 import { Footer } from './components/layout/Footer';
 import { PrayerRequestModal } from './components/common/PrayerRequestModal';
 import { WhatsAppFloat } from './components/common/WhatsAppFloat';
+import { CartDrawer } from './components/store/CartDrawer';
 import { HomePage } from './pages/HomePage';
 import { AboutPage } from './pages/AboutPage';
 import { CommunityPage } from './pages/CommunityPage';
@@ -176,6 +178,9 @@ function AppContent() {
         isOpen={isPrayerModalOpen}
         onClose={() => setIsPrayerModalOpen(false)}
       />
+
+      {/* Global Store Shopping Cart Drawer */}
+      <CartDrawer />
     </div>
   );
 }
@@ -183,7 +188,9 @@ function AppContent() {
 export default function App() {
   return (
     <LanguageProvider>
-      <AppContent />
+      <CartProvider>
+        <AppContent />
+      </CartProvider>
     </LanguageProvider>
   );
 }
