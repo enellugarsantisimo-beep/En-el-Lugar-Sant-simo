@@ -94,14 +94,16 @@ export const DELIVERY_OPTIONS: DeliveryOption[] = [
   },
   {
     id: 'nacional',
-    labelEs: 'Envío nacional',
-    labelEn: 'Nationwide shipping',
-    detailEs: 'Principales ciudades de Colombia · 3–5 días',
-    detailEn: 'Major cities in Colombia · 3–5 days',
-    costCOP: 16000,
+    labelEs: 'Envío nacional (Interrapidísimo)',
+    labelEn: 'Nationwide shipping (Interrapidísimo)',
+    detailEs: 'Interrapidísimo · 3–5 días hábiles con guía de seguimiento',
+    detailEn: 'Interrapidísimo · 3–5 business days with tracking number',
+    costCOP: 20000,
     requiresAddress: true,
   },
 ];
+
+export const INTERRAPIDISIMO_TRACKING_URL = 'https://www3.interrapidisimo.com/SiguetuEnvio/shipment';
 
 export const STORE_PRODUCTS: StoreProduct[] = [
   {

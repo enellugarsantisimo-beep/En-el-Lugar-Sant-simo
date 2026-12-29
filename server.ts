@@ -820,6 +820,9 @@ async function getReadyDbPool(): Promise<Pool | null> {
           total_cop INT UNSIGNED NOT NULL DEFAULT 0,
           payment_method ENUM('WOMPI', 'WHATSAPP') NOT NULL DEFAULT 'WHATSAPP',
           status ENUM('PENDING', 'APPROVED', 'DECLINED', 'VOIDED', 'ERROR', 'REQUESTED') NOT NULL DEFAULT 'REQUESTED',
+          fulfillment_status ENUM('PREPARANDO', 'PRODUCTO_DISPONIBLE', 'AGOTADO', 'YA_ENVIADO', 'EN_ENVIO', 'POR_ENTREGAR', 'ENTREGADO') NOT NULL DEFAULT 'PREPARANDO',
+          carrier VARCHAR(60) NOT NULL DEFAULT 'Interrapidísimo',
+          tracking_number VARCHAR(80) NULL,
           created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           UNIQUE KEY uniq_order_wompi_ref (wompi_reference),
@@ -827,6 +830,42 @@ async function getReadyDbPool(): Promise<Pool | null> {
           KEY idx_orders_email (customer_email),
           KEY idx_orders_tx (tx_id),
           KEY idx_orders_status (status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      // Idempotently add new fulfillment/tracking columns for existing user_orders tables
+      const [ordCols] = await dbPool!.query<RowDataPacket[]>(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_orders'`
+      );
+      const existingOrdCols = new Set(ordCols.map((r) => String(r.COLUMN_NAME)));
+      if (!existingOrdCols.has('fulfillment_status')) {
+        await dbPool!.query(
+          `ALTER TABLE user_orders ADD COLUMN fulfillment_status ENUM('PREPARANDO', 'PRODUCTO_DISPONIBLE', 'AGOTADO', 'YA_ENVIADO', 'EN_ENVIO', 'POR_ENTREGAR', 'ENTREGADO') NOT NULL DEFAULT 'PREPARANDO'`
+        );
+      }
+      if (!existingOrdCols.has('carrier')) {
+        await dbPool!.query(
+          `ALTER TABLE user_orders ADD COLUMN carrier VARCHAR(60) NOT NULL DEFAULT 'Interrapidísimo'`
+        );
+      }
+      if (!existingOrdCols.has('tracking_number')) {
+        await dbPool!.query(
+          `ALTER TABLE user_orders ADD COLUMN tracking_number VARCHAR(80) NULL`
+        );
+      }
+      // Live store inventory synced with Google Sheets
+      await dbPool!.query(`
+        CREATE TABLE IF NOT EXISTS store_inventory (
+          product_id VARCHAR(80) NOT NULL PRIMARY KEY,
+          product_name VARCHAR(160) NOT NULL,
+          category VARCHAR(80) NOT NULL DEFAULT '',
+          variant_label VARCHAR(160) NOT NULL DEFAULT '',
+          stock_initial INT UNSIGNED NOT NULL DEFAULT 0,
+          stock_sold INT UNSIGNED NOT NULL DEFAULT 0,
+          stock_available INT UNSIGNED NOT NULL DEFAULT 0,
+          unit_price_cop INT UNSIGNED NOT NULL DEFAULT 0,
+          product_status ENUM('PRODUCTO_DISPONIBLE', 'AGOTADO', 'EN_ENVIO') NOT NULL DEFAULT 'PRODUCTO_DISPONIBLE',
+          updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
       await dbPool!.query(`
@@ -1146,7 +1185,8 @@ async function fetchUserAccountSnapshot(pool: Pool, user: DonorUserRow) {
     pool.execute<RowDataPacket[]>(
       `SELECT id, order_code, wompi_reference, tx_id, customer_name, customer_email, customer_phone,
               delivery_method, shipping_address, shipping_city, items_json,
-              subtotal_cop, shipping_cop, total_cop, payment_method, status, created_at, updated_at
+              subtotal_cop, shipping_cop, total_cop, payment_method, status,
+              fulfillment_status, carrier, tracking_number, created_at, updated_at
        FROM user_orders
        WHERE user_id = ? OR (user_id IS NULL AND LOWER(customer_email) = ?)
        ORDER BY created_at DESC
@@ -1198,6 +1238,16 @@ async function fetchUserAccountSnapshot(pool: Pool, user: DonorUserRow) {
       totalCOP: Number(r.total_cop || 0),
       paymentMethod: String(r.payment_method) as 'WOMPI' | 'WHATSAPP',
       status: String(r.status) as 'PENDING' | 'APPROVED' | 'DECLINED' | 'VOIDED' | 'ERROR' | 'REQUESTED',
+      fulfillmentStatus: String(r.fulfillment_status || 'PREPARANDO') as
+        | 'PREPARANDO'
+        | 'PRODUCTO_DISPONIBLE'
+        | 'AGOTADO'
+        | 'YA_ENVIADO'
+        | 'EN_ENVIO'
+        | 'POR_ENTREGAR'
+        | 'ENTREGADO',
+      carrier: r.carrier ? String(r.carrier) : 'Interrapidísimo',
+      trackingNumber: r.tracking_number ? String(r.tracking_number) : null,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     };
@@ -1690,59 +1740,53 @@ async function startServer() {
         return res.status(401).json({ error: 'Sesión no válida o expirada.' });
       }
 
-      const validation = validateDonorProfileFields(req.body ?? {});
-      if ('error' in validation) {
-        return res.status(400).json({ error: validation.error });
-      }
-      const { firstNames, lastNames, documentType, documentNumber, email, phone } = validation.data;
+      // SECURITY: Email, document type, and document number are strictly immutable after registration.
+      const body = req.body ?? {};
+      const firstNames = typeof body.firstNames === 'string' ? body.firstNames.trim().slice(0, 120) : '';
+      const lastNames = typeof body.lastNames === 'string' ? body.lastNames.trim().slice(0, 120) : '';
+      const phone = typeof body.phone === 'string' ? body.phone.replace(/[^\d+\-\s()]/g, '').trim().slice(0, 30) : '';
 
-      const [dups] = await auth.pool.execute<RowDataPacket[]>(
-        `SELECT email, document_type, document_number FROM donor_users
-         WHERE id <> ? AND (email = ? OR REPLACE(REPLACE(REPLACE(document_number, '.', ''), '-', ''), ' ', '') = ?)
-         LIMIT 1`,
-        [auth.user.id, email, documentNumber]
-      );
-      if (dups.length > 0) {
-        if (String(dups[0].email).toLowerCase() === email) {
-          return res.status(409).json({ error: 'Ese correo electrónico ya pertenece a otra cuenta.' });
-        }
-        return res.status(409).json({ error: 'Ese número de cédula o documento ya pertenece a otra cuenta.' });
+      if (firstNames.length < 2 || lastNames.length < 2) {
+        return res.status(400).json({ error: 'Ingresa tus nombres y apellidos completos.' });
+      }
+      if (phone.replace(/\D/g, '').length < 7) {
+        return res.status(400).json({ error: 'Ingresa un número de teléfono válido.' });
       }
 
-      const previousEmail = auth.user.email.toLowerCase();
+      const lockedEmail = auth.user.email.toLowerCase();
       await auth.pool.execute(
         `UPDATE donor_users
-         SET first_names = ?, last_names = ?, document_type = ?, document_number = ?, email = ?, phone = ?
+         SET first_names = ?, last_names = ?, phone = ?
          WHERE id = ?`,
-        [firstNames, lastNames, documentType, documentNumber, email, phone, auth.user.id]
+        [firstNames, lastNames, phone, auth.user.id]
       );
 
-      // Keep linked subscriptions and records aligned with updated name/email
+      // Keep display name aligned on linked records (email never changes)
       const fullName = `${firstNames} ${lastNames}`.trim().slice(0, 120);
       await Promise.all([
         auth.pool.execute(
           `UPDATE wompi_subscriptions
-           SET customer_name = ?, customer_email = ?, donor_user_id = ?
+           SET customer_name = ?, donor_user_id = ?
            WHERE donor_user_id = ? OR (donor_user_id IS NULL AND LOWER(customer_email) = ?)`,
-          [fullName, email, auth.user.id, auth.user.id, previousEmail]
+          [fullName, auth.user.id, auth.user.id, lockedEmail]
         ),
         auth.pool.execute(
           `UPDATE user_orders
-           SET customer_name = ?, customer_email = ?, user_id = ?
+           SET customer_name = ?, user_id = ?
            WHERE user_id = ? OR (user_id IS NULL AND LOWER(customer_email) = ?)`,
-          [fullName, email, auth.user.id, auth.user.id, previousEmail]
+          [fullName, auth.user.id, auth.user.id, lockedEmail]
         ),
         auth.pool.execute(
           `UPDATE user_donations
-           SET customer_name = ?, customer_email = ?, user_id = ?
+           SET customer_name = ?, user_id = ?
            WHERE user_id = ? OR (user_id IS NULL AND LOWER(customer_email) = ?)`,
-          [fullName, email, auth.user.id, auth.user.id, previousEmail]
+          [fullName, auth.user.id, auth.user.id, lockedEmail]
         ),
         auth.pool.execute(
           `UPDATE user_activities
-           SET contact_name = COALESCE(contact_name, ?), contact_email = ?, user_id = ?
+           SET contact_name = COALESCE(contact_name, ?), user_id = ?
            WHERE user_id = ? OR (user_id IS NULL AND contact_email IS NOT NULL AND LOWER(contact_email) = ?)`,
-          [fullName, email, auth.user.id, auth.user.id, previousEmail]
+          [fullName, auth.user.id, auth.user.id, lockedEmail]
         ),
       ]);
 
@@ -2083,14 +2127,328 @@ async function startServer() {
     }
   });
 
+  // In-memory store fallback when MySQL is unavailable (e.g. AI Studio preview before Hostinger deploy)
+  interface MemoryInventoryItem {
+    productId: string;
+    productName: string;
+    category: string;
+    variantLabel: string;
+    stockInitial: number;
+    stockSold: number;
+    stockAvailable: number;
+    unitPriceCOP: number;
+    productStatus: 'PRODUCTO_DISPONIBLE' | 'AGOTADO' | 'EN_ENVIO';
+    updatedAt: string;
+  }
+  const memoryStoreInventory = new Map<string, MemoryInventoryItem>();
+  const memoryStoreOrders: Array<Record<string, unknown>> = [];
+  const STORE_SPREADSHEET_ID = (process.env.GOOGLE_SHEETS_SPREADSHEET_ID || '1-wnc9Pr6aV5Q0ctrcFdQQOgAsFWL_NGrPH6BBkJHw6s').trim();
+  const ALLOWED_FULFILLMENT_STATUSES = new Set([
+    'PREPARANDO',
+    'PRODUCTO_DISPONIBLE',
+    'AGOTADO',
+    'YA_ENVIADO',
+    'EN_ENVIO',
+    'POR_ENTREGAR',
+    'ENTREGADO',
+  ]);
+  const ALLOWED_STOCK_STATUSES = new Set(['PRODUCTO_DISPONIBLE', 'AGOTADO', 'EN_ENVIO']);
+
+  async function verifyStoreAdminGoogleToken(req: express.Request): Promise<{ ok: true; email: string } | { ok: false; status: number; error: string }> {
+    const token = extractBearerToken(req);
+    if (!token) {
+      return { ok: false, status: 401, error: 'Inicia sesión con tu cuenta de Google administradora.' };
+    }
+    try {
+      const infoRes = await fetch(`https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(token)}`, {
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!infoRes.ok) {
+        return { ok: false, status: 401, error: 'La sesión de Google expiró o no es válida. Vuelve a iniciar sesión.' };
+      }
+      const info = (await infoRes.json()) as { scope?: string; email?: string; email_verified?: string };
+      const scopeStr = String(info.scope || '');
+      if (!scopeStr.includes('spreadsheets')) {
+        return { ok: false, status: 403, error: 'La cuenta no tiene permiso de acceso a Google Sheets.' };
+      }
+      const email = String(info.email || '').trim().toLowerCase();
+      const allowlistRaw = (process.env.STORE_ADMIN_EMAILS || '').trim();
+      if (allowlistRaw) {
+        const allowlist = allowlistRaw.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+        if (allowlist.length > 0 && !allowlist.includes(email)) {
+          return { ok: false, status: 403, error: 'Esta cuenta de Google no está autorizada para administrar la Tienda.' };
+        }
+      }
+      // Verify the bearer token genuinely has access to the church's spreadsheet
+      const sheetCheck = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(STORE_SPREADSHEET_ID)}?fields=spreadsheetId`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(7000),
+        }
+      );
+      if (!sheetCheck.ok) {
+        return { ok: false, status: 403, error: 'No tienes acceso a la hoja «Stock actualizado En el Lugar Santísimo».' };
+      }
+      return { ok: true, email };
+    } catch {
+      return { ok: false, status: 502, error: 'No se pudo verificar el permiso con Google en este momento.' };
+    }
+  }
+
+  // Public real-time inventory endpoint for storefront & cart limits
+  app.get('/api/store/inventory', async (_req, res) => {
+    try {
+      if (getDbConfig()) {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          const [rows] = await pool.execute<RowDataPacket[]>(
+            `SELECT product_id, product_name, category, variant_label,
+                    stock_initial, stock_sold, stock_available, unit_price_cop,
+                    product_status, updated_at
+             FROM store_inventory
+             ORDER BY product_name ASC`
+          );
+          return res.json({
+            dbConfigured: true,
+            spreadsheetId: STORE_SPREADSHEET_ID,
+            items: rows.map((r) => ({
+              productId: String(r.product_id),
+              productName: String(r.product_name),
+              category: String(r.category || ''),
+              variantLabel: String(r.variant_label || ''),
+              stockInitial: Number(r.stock_initial || 0),
+              stockSold: Number(r.stock_sold || 0),
+              stockAvailable: Number(r.stock_available || 0),
+              unitPriceCOP: Number(r.unit_price_cop || 0),
+              productStatus: String(r.product_status || 'PRODUCTO_DISPONIBLE'),
+              updatedAt: r.updated_at,
+            })),
+          });
+        }
+      }
+      return res.json({
+        dbConfigured: false,
+        spreadsheetId: STORE_SPREADSHEET_ID,
+        items: Array.from(memoryStoreInventory.values()),
+      });
+    } catch (err) {
+      console.error('Fetch store inventory error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No se pudo consultar el inventario.' });
+    }
+  });
+
+  // Admin: sync stock from Google Sheets into MySQL (and in-memory preview store)
+  app.post('/api/store/admin/sync-inventory', async (req, res) => {
+    const adminCheck = await verifyStoreAdminGoogleToken(req);
+    if (!adminCheck.ok) {
+      return res.status(adminCheck.status).json({ error: adminCheck.error });
+    }
+    const rawItems = req.body?.items;
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      return res.status(400).json({ error: 'No se recibieron productos válidos para sincronizar.' });
+    }
+
+    const sanitized: MemoryInventoryItem[] = [];
+    const nowIso = new Date().toISOString();
+    for (const raw of rawItems.slice(0, 100)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const obj = raw as Record<string, unknown>;
+      const productId = typeof obj.productId === 'string' ? obj.productId.trim().slice(0, 80) : '';
+      if (!productId || !/^[a-zA-Z0-9_-]{2,80}$/.test(productId)) continue;
+      const productName = typeof obj.productName === 'string' ? obj.productName.trim().slice(0, 160) : productId;
+      const category = typeof obj.category === 'string' ? obj.category.trim().slice(0, 80) : '';
+      const variantLabel = typeof obj.variantLabel === 'string' ? obj.variantLabel.trim().slice(0, 160) : '';
+      const stockInitial = Math.max(0, Math.min(100000, Math.round(Number(obj.stockInitial) || 0)));
+      const stockSold = Math.max(0, Math.min(100000, Math.round(Number(obj.stockSold) || 0)));
+      const stockAvailable = Math.max(0, stockInitial - stockSold);
+      const unitPriceCOP = Math.max(0, Math.min(50000000, Math.round(Number(obj.unitPriceCOP) || 0)));
+      const rawStatus = typeof obj.productStatus === 'string' ? obj.productStatus.trim().toUpperCase() : 'PRODUCTO_DISPONIBLE';
+      const productStatus =
+        stockAvailable <= 0
+          ? 'AGOTADO'
+          : ALLOWED_STOCK_STATUSES.has(rawStatus)
+          ? (rawStatus as 'PRODUCTO_DISPONIBLE' | 'AGOTADO' | 'EN_ENVIO')
+          : 'PRODUCTO_DISPONIBLE';
+
+      sanitized.push({
+        productId,
+        productName,
+        category,
+        variantLabel,
+        stockInitial,
+        stockSold,
+        stockAvailable,
+        unitPriceCOP,
+        productStatus,
+        updatedAt: nowIso,
+      });
+    }
+
+    if (sanitized.length === 0) {
+      return res.status(400).json({ error: 'Ningún producto válido para actualizar.' });
+    }
+
+    memoryStoreInventory.clear();
+    for (const item of sanitized) {
+      memoryStoreInventory.set(item.productId, item);
+    }
+
+    if (getDbConfig()) {
+      try {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          for (const item of sanitized) {
+            await pool.execute(
+              `INSERT INTO store_inventory
+                (product_id, product_name, category, variant_label, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON DUPLICATE KEY UPDATE
+                 product_name = VALUES(product_name),
+                 category = VALUES(category),
+                 variant_label = VALUES(variant_label),
+                 stock_initial = VALUES(stock_initial),
+                 stock_sold = VALUES(stock_sold),
+                 stock_available = VALUES(stock_available),
+                 unit_price_cop = VALUES(unit_price_cop),
+                 product_status = VALUES(product_status)`,
+              [
+                item.productId,
+                item.productName,
+                item.category,
+                item.variantLabel,
+                item.stockInitial,
+                item.stockSold,
+                item.stockAvailable,
+                item.unitPriceCOP,
+                item.productStatus,
+              ]
+            );
+          }
+          return res.json({ synced: true, persistedToDb: true, count: sanitized.length, items: sanitized });
+        }
+      } catch (err) {
+        console.error('Sync inventory DB error:', err instanceof Error ? err.message : err);
+        return res.status(500).json({ error: 'No se pudo guardar el inventario en MySQL.' });
+      }
+    }
+
+    return res.json({ synced: true, persistedToDb: false, count: sanitized.length, items: sanitized });
+  });
+
+  // Admin: fetch all store orders to display in admin panel / sync to Google Sheets
+  app.get('/api/store/admin/orders', async (req, res) => {
+    const adminCheck = await verifyStoreAdminGoogleToken(req);
+    if (!adminCheck.ok) {
+      return res.status(adminCheck.status).json({ error: adminCheck.error });
+    }
+    try {
+      if (getDbConfig()) {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          const [rows] = await pool.execute<RowDataPacket[]>(
+            `SELECT id, order_code, wompi_reference, tx_id, customer_name, customer_email, customer_phone,
+                    delivery_method, shipping_address, shipping_city, items_json,
+                    subtotal_cop, shipping_cop, total_cop, payment_method, status,
+                    fulfillment_status, carrier, tracking_number, created_at, updated_at
+             FROM user_orders
+             ORDER BY created_at DESC
+             LIMIT 150`
+          );
+          const orders = rows.map((r) => {
+            let items: StoreOrderItemSnapshot[] = [];
+            try {
+              items = sanitizeOrderItems(JSON.parse(String(r.items_json || '[]')));
+            } catch {
+              items = [];
+            }
+            return {
+              id: Number(r.id),
+              orderCode: String(r.order_code),
+              wompiReference: r.wompi_reference ? String(r.wompi_reference) : null,
+              txId: r.tx_id ? String(r.tx_id) : null,
+              customerName: String(r.customer_name),
+              customerEmail: String(r.customer_email),
+              customerPhone: String(r.customer_phone),
+              deliveryMethod: String(r.delivery_method),
+              shippingAddress: r.shipping_address ? String(r.shipping_address) : null,
+              shippingCity: r.shipping_city ? String(r.shipping_city) : null,
+              items,
+              subtotalCOP: Number(r.subtotal_cop || 0),
+              shippingCOP: Number(r.shipping_cop || 0),
+              totalCOP: Number(r.total_cop || 0),
+              paymentMethod: String(r.payment_method),
+              status: String(r.status),
+              fulfillmentStatus: String(r.fulfillment_status || 'PREPARANDO'),
+              carrier: r.carrier ? String(r.carrier) : 'Interrapidísimo',
+              trackingNumber: r.tracking_number ? String(r.tracking_number) : null,
+              createdAt: r.created_at,
+              updatedAt: r.updated_at,
+            };
+          });
+          return res.json({ dbConfigured: true, orders });
+        }
+      }
+      return res.json({ dbConfigured: false, orders: memoryStoreOrders });
+    } catch (err) {
+      console.error('Admin orders fetch error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No se pudieron consultar los pedidos.' });
+    }
+  });
+
+  // Admin: update fulfillment status & Interrapidísimo tracking number for an order
+  app.put('/api/store/admin/orders/:orderCode/fulfillment', async (req, res) => {
+    const adminCheck = await verifyStoreAdminGoogleToken(req);
+    if (!adminCheck.ok) {
+      return res.status(adminCheck.status).json({ error: adminCheck.error });
+    }
+    const orderCode = decodeURIComponent(req.params.orderCode || '').trim().slice(0, 40);
+    if (!orderCode) {
+      return res.status(400).json({ error: 'Código de pedido inválido.' });
+    }
+    const rawStatus = typeof req.body?.fulfillmentStatus === 'string' ? req.body.fulfillmentStatus.trim().toUpperCase() : 'PREPARANDO';
+    const fulfillmentStatus = ALLOWED_FULFILLMENT_STATUSES.has(rawStatus) ? rawStatus : 'PREPARANDO';
+    const carrier = typeof req.body?.carrier === 'string' && req.body.carrier.trim() ? req.body.carrier.trim().slice(0, 60) : 'Interrapidísimo';
+    const trackingNumber =
+      typeof req.body?.trackingNumber === 'string' && req.body.trackingNumber.trim()
+        ? req.body.trackingNumber.replace(/[^a-zA-Z0-9-]/g, '').trim().slice(0, 80)
+        : null;
+
+    try {
+      const memMatch = memoryStoreOrders.find((o) => String(o.orderCode) === orderCode);
+      if (memMatch) {
+        memMatch.fulfillmentStatus = fulfillmentStatus;
+        memMatch.carrier = carrier;
+        memMatch.trackingNumber = trackingNumber;
+        memMatch.updatedAt = new Date().toISOString();
+      }
+
+      if (getDbConfig()) {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          const [updateRes] = await pool.execute<ResultSetHeader>(
+            `UPDATE user_orders
+             SET fulfillment_status = ?, carrier = ?, tracking_number = ?
+             WHERE order_code = ?`,
+            [fulfillmentStatus, carrier, trackingNumber, orderCode]
+          );
+          if (updateRes.affectedRows === 0) {
+            return res.status(404).json({ error: 'Pedido no encontrado.' });
+          }
+        }
+      }
+      return res.json({ updated: true, orderCode, fulfillmentStatus, carrier, trackingNumber });
+    } catch (err) {
+      console.error('Update fulfillment error:', err instanceof Error ? err.message : err);
+      return res.status(500).json({ error: 'No fue posible actualizar el estado del envío.' });
+    }
+  });
+
   // Persist WhatsApp store orders into MySQL (linked to authenticated user if logged in)
   app.post('/api/orders', async (req, res) => {
     const ipKey = `orders:${req.ip || 'unknown'}`;
     if (!checkAuthRateLimit(ipKey, 30, 15 * 60 * 1000)) {
       return res.status(429).json({ error: 'Demasiadas solicitudes de pedido. Intenta en unos minutos.' });
-    }
-    if (!getDbConfig()) {
-      return res.json({ persisted: false, dbConfigured: false });
     }
 
     const body = req.body ?? {};
@@ -2108,11 +2466,67 @@ async function startServer() {
     const shippingCity = typeof body.shippingCity === 'string' ? body.shippingCity.trim().slice(0, 80) : null;
     const items = sanitizeOrderItems(body.items);
     const subtotalCOP = Math.max(0, Math.round(Number(body.subtotalCOP) || 0));
-    const shippingCOP = Math.max(0, Math.round(Number(body.shippingCOP) || 0));
-    const totalCOP = Math.max(0, Math.round(Number(body.totalCOP) || 0));
+    const expectedShipping = deliveryMethod === 'nacional' ? 20000 : deliveryMethod === 'bogota' ? 10000 : 0;
+    const shippingCOP = expectedShipping;
+    const totalCOP = subtotalCOP + shippingCOP;
 
     if (customerName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail) || items.length === 0) {
       return res.status(400).json({ error: 'Datos de pedido incompletos.' });
+    }
+
+    // Check in-memory synced stock limit if present
+    for (const it of items) {
+      const stockMatch = Array.from(memoryStoreInventory.values()).find(
+        (inv) => inv.productName.toLowerCase() === it.name.toLowerCase()
+      );
+      if (stockMatch && (stockMatch.stockAvailable <= 0 || it.qty > stockMatch.stockAvailable)) {
+        return res.status(409).json({
+          error: `Stock insuficiente para ${stockMatch.productName}. Disponible: ${stockMatch.stockAvailable}.`,
+        });
+      }
+    }
+
+    if (!getDbConfig()) {
+      // Save in memory preview orders and decrement preview stock
+      for (const it of items) {
+        const stockMatch = Array.from(memoryStoreInventory.values()).find(
+          (inv) => inv.productName.toLowerCase() === it.name.toLowerCase()
+        );
+        if (stockMatch) {
+          const nextSold = stockMatch.stockSold + it.qty;
+          const nextAvail = Math.max(0, stockMatch.stockInitial - nextSold);
+          memoryStoreInventory.set(stockMatch.productId, {
+            ...stockMatch,
+            stockSold: nextSold,
+            stockAvailable: nextAvail,
+            productStatus: nextAvail > 0 ? 'PRODUCTO_DISPONIBLE' : 'AGOTADO',
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+      memoryStoreOrders.unshift({
+        id: Date.now(),
+        orderCode,
+        wompiReference: null,
+        txId: null,
+        customerName,
+        customerEmail,
+        customerPhone,
+        deliveryMethod,
+        shippingAddress,
+        shippingCity,
+        items,
+        subtotalCOP,
+        shippingCOP,
+        totalCOP,
+        paymentMethod: 'WHATSAPP',
+        status: 'REQUESTED',
+        fulfillmentStatus: 'PREPARANDO',
+        carrier: 'Interrapidísimo',
+        trackingNumber: null,
+        createdAt: new Date().toISOString(),
+      });
+      return res.json({ persisted: false, dbConfigured: false, orderCode });
     }
 
     try {
@@ -2120,13 +2534,31 @@ async function startServer() {
       const pool = auth?.pool ?? (await getReadyDbPool());
       if (!pool) return res.json({ persisted: false, dbConfigured: false });
 
+      // Validate live MySQL stock limits if inventory has been synced
+      for (const it of items) {
+        const [invRows] = await pool.execute<RowDataPacket[]>(
+          `SELECT product_id, product_name, stock_available
+           FROM store_inventory
+           WHERE LOWER(product_name) = ? LIMIT 1`,
+          [it.name.toLowerCase()]
+        );
+        if (invRows.length > 0) {
+          const avail = Number(invRows[0].stock_available || 0);
+          if (avail <= 0 || it.qty > avail) {
+            return res.status(409).json({
+              error: `Stock insuficiente para ${String(invRows[0].product_name)}. Disponible: ${avail}.`,
+            });
+          }
+        }
+      }
+
       const userId = auth ? Number(auth.user.id) : null;
       await pool.execute(
         `INSERT INTO user_orders
           (user_id, order_code, wompi_reference, customer_name, customer_email, customer_phone,
            delivery_method, shipping_address, shipping_city, items_json,
-           subtotal_cop, shipping_cop, total_cop, payment_method, status)
-         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WHATSAPP', 'REQUESTED')`,
+           subtotal_cop, shipping_cop, total_cop, payment_method, status, fulfillment_status, carrier)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WHATSAPP', 'REQUESTED', 'PREPARANDO', 'Interrapidísimo')`,
         [
           userId,
           orderCode,
@@ -2142,6 +2574,19 @@ async function startServer() {
           totalCOP,
         ]
       );
+
+      // Decrement synced stock counts automatically
+      for (const it of items) {
+        await pool.execute(
+          `UPDATE store_inventory
+           SET stock_sold = stock_sold + ?,
+               stock_available = GREATEST(0, stock_initial - (stock_sold + ?)),
+               product_status = IF(GREATEST(0, stock_initial - (stock_sold + ?)) > 0, 'PRODUCTO_DISPONIBLE', 'AGOTADO')
+           WHERE LOWER(product_name) = ?`,
+          [it.qty, it.qty, it.qty, it.name.toLowerCase()]
+        );
+      }
+
       return res.status(201).json({ persisted: true, orderCode, linkedToUser: Boolean(userId) });
     } catch (err) {
       console.error('Persist order error:', err instanceof Error ? err.message : err);
@@ -2462,6 +2907,7 @@ async function startServer() {
       acceptanceToken,
       personalAuthToken,
       maskedLabel,
+      replacePaymentSourceId,
     } = req.body ?? {};
 
     const sourceType = type === 'CARD' || type === 'NEQUI' ? type : null;
@@ -2644,6 +3090,32 @@ async function startServer() {
 
             const authenticatedDonor = await getAuthenticatedDonor(req).catch(() => null);
             const boundDonorUserId = authenticatedDonor ? Number(authenticatedDonor.user.id) : null;
+
+            // If user explicitly clicked "Cambiar método de pago", cancel that exact owned subscription once the new source succeeds
+            const cleanReplaceId =
+              typeof replacePaymentSourceId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(replacePaymentSourceId.trim())
+                ? replacePaymentSourceId.trim()
+                : '';
+            if (!isHardFail && cleanReplaceId && cleanReplaceId !== paymentSourceId && authenticatedDonor) {
+              const explicitNote = `Método de pago cambiado por el donante (reemplazado por ${paymentSourceId})`.slice(0, 240);
+              const [explicitRes] = await pool.execute<ResultSetHeader>(
+                `UPDATE wompi_subscriptions
+                 SET status = 'CANCELLED',
+                     processing_until = NULL,
+                     retry_deadline_at = NULL,
+                     last_error = ?
+                 WHERE payment_source_id = ?
+                   AND (donor_user_id = ? OR (donor_user_id IS NULL AND LOWER(customer_email) = ?))
+                   AND status IN ('ACTIVE', 'RETRYING', 'NEEDS_UPDATE', 'PAUSED')`,
+                [
+                  explicitNote,
+                  cleanReplaceId,
+                  Number(authenticatedDonor.user.id),
+                  authenticatedDonor.user.email.toLowerCase(),
+                ]
+              );
+              replacedPreviousCount += explicitRes.affectedRows || 0;
+            }
 
             const [upsertRes] = await pool.execute<ResultSetHeader>(
               `INSERT INTO wompi_subscriptions
@@ -3647,6 +4119,56 @@ async function startServer() {
       });
     }
 
+    // Validate live stock and enforce shipping rate for Store orders
+    if (cleanType === 'Tienda') {
+      const ord = storeOrder && typeof storeOrder === 'object' ? (storeOrder as Record<string, unknown>) : {};
+      const items = sanitizeOrderItems(ord.items);
+      const rawDelivery = typeof ord.deliveryMethod === 'string' ? ord.deliveryMethod.trim() : 'pickup';
+      const deliveryMethod: 'pickup' | 'bogota' | 'nacional' =
+        rawDelivery === 'bogota' || rawDelivery === 'nacional' ? rawDelivery : 'pickup';
+      const expectedShipping = deliveryMethod === 'nacional' ? 20000 : deliveryMethod === 'bogota' ? 10000 : 0;
+
+      for (const it of items) {
+        const stockMatch = Array.from(memoryStoreInventory.values()).find(
+          (inv) => inv.productName.toLowerCase() === it.name.toLowerCase()
+        );
+        if (stockMatch && (stockMatch.stockAvailable <= 0 || it.qty > stockMatch.stockAvailable)) {
+          return res.status(409).json({
+            error: `Stock insuficiente para ${stockMatch.productName}. Disponible: ${stockMatch.stockAvailable}.`,
+          });
+        }
+      }
+
+      if (getDbConfig()) {
+        try {
+          const checkPool = await getReadyDbPool();
+          if (checkPool) {
+            for (const it of items) {
+              const [invRows] = await checkPool.execute<RowDataPacket[]>(
+                `SELECT product_name, stock_available FROM store_inventory WHERE LOWER(product_name) = ? LIMIT 1`,
+                [it.name.toLowerCase()]
+              );
+              if (invRows.length > 0) {
+                const avail = Number(invRows[0].stock_available || 0);
+                if (avail <= 0 || it.qty > avail) {
+                  return res.status(409).json({
+                    error: `Stock insuficiente para ${String(invRows[0].product_name)}. Disponible: ${avail}.`,
+                  });
+                }
+              }
+            }
+          }
+        } catch (stockErr) {
+          console.error('Checkout stock check failed:', stockErr instanceof Error ? stockErr.message : stockErr);
+        }
+      }
+
+      // Override client shipping amount check by enforcing expected shipping in persisted record below
+      if (storeOrder && typeof storeOrder === 'object') {
+        (storeOrder as Record<string, unknown>).shippingCOP = expectedShipping;
+      }
+    }
+
     // Best-effort persistence in MySQL (linked to authenticated user if Bearer token is present)
     if (getDbConfig()) {
       try {
@@ -3662,15 +4184,16 @@ async function startServer() {
               rawDelivery === 'bogota' || rawDelivery === 'nacional' ? rawDelivery : 'pickup';
             const shippingAddress = typeof ord.shippingAddress === 'string' ? ord.shippingAddress.trim().slice(0, 240) : null;
             const shippingCity = typeof ord.shippingCity === 'string' ? ord.shippingCity.trim().slice(0, 80) : null;
-            const subtotalCOP = Math.max(0, Math.round(Number(ord.subtotalCOP) || parsedAmount));
-            const shippingCOP = Math.max(0, Math.round(Number(ord.shippingCOP) || 0));
+            const expectedShipping = deliveryMethod === 'nacional' ? 20000 : deliveryMethod === 'bogota' ? 10000 : 0;
+            const shippingCOP = expectedShipping;
+            const subtotalCOP = Math.max(0, Math.round(Number(ord.subtotalCOP) || Math.max(0, parsedAmount - shippingCOP)));
             const orderCode = `#EELS-${reference.slice(-6)}`;
             await pool.execute(
               `INSERT INTO user_orders
                 (user_id, order_code, wompi_reference, customer_name, customer_email, customer_phone,
                  delivery_method, shipping_address, shipping_city, items_json,
-                 subtotal_cop, shipping_cop, total_cop, payment_method, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WOMPI', 'PENDING')`,
+                 subtotal_cop, shipping_cop, total_cop, payment_method, status, fulfillment_status, carrier)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WOMPI', 'PENDING', 'PREPARANDO', 'Interrapidísimo')`,
               [
                 userId,
                 orderCode,
@@ -3684,7 +4207,7 @@ async function startServer() {
                 JSON.stringify(items),
                 subtotalCOP,
                 shippingCOP,
-                parsedAmount,
+                subtotalCOP + shippingCOP,
               ]
             );
           } else {
@@ -3781,6 +4304,11 @@ async function startServer() {
         getReadyDbPool()
           .then(async (pool) => {
             if (!pool) return;
+            const [prevOrders] = await pool.execute<RowDataPacket[]>(
+              `SELECT status, items_json FROM user_orders WHERE wompi_reference = ? LIMIT 1`,
+              [refSafe]
+            );
+            const prevOrderStatus = prevOrders.length > 0 ? String(prevOrders[0].status || '') : null;
             await Promise.all([
               pool.execute(
                 `UPDATE user_orders SET status = ?, tx_id = COALESCE(?, tx_id) WHERE wompi_reference = ?`,
@@ -3793,6 +4321,24 @@ async function startServer() {
                 [normStatus, txIdSafe, methodSafe, refSafe]
               ),
             ]);
+            if (normStatus === 'APPROVED' && prevOrderStatus && prevOrderStatus !== 'APPROVED') {
+              try {
+                const parsedItems = JSON.parse(String(prevOrders[0].items_json || '[]'));
+                const safeItems = sanitizeOrderItems(parsedItems);
+                for (const it of safeItems) {
+                  await pool.execute(
+                    `UPDATE store_inventory
+                     SET stock_sold = stock_sold + ?,
+                         stock_available = GREATEST(0, stock_initial - (stock_sold + ?)),
+                         product_status = IF(GREATEST(0, stock_initial - (stock_sold + ?)) > 0, 'PRODUCTO_DISPONIBLE', 'AGOTADO')
+                     WHERE LOWER(product_name) = ?`,
+                    [it.qty, it.qty, it.qty, it.name.toLowerCase()]
+                  );
+                }
+              } catch {
+                // Ignore malformed items_json
+              }
+            }
           })
           .catch(() => {});
       }
@@ -3878,6 +4424,11 @@ async function startServer() {
             const txMethod = typeof tx?.payment_method_type === 'string' ? tx.payment_method_type.trim().slice(0, 40) : null;
             if (txRef) {
               const normStatus = normalizeTransactionStatus(txStatus);
+              const [prevOrders] = await pool.execute<RowDataPacket[]>(
+                `SELECT status, items_json FROM user_orders WHERE wompi_reference = ? LIMIT 1`,
+                [txRef]
+              );
+              const prevOrderStatus = prevOrders.length > 0 ? String(prevOrders[0].status || '') : null;
               await Promise.all([
                 pool.execute(
                   `UPDATE user_orders SET status = ?, tx_id = ? WHERE wompi_reference = ?`,
@@ -3890,6 +4441,24 @@ async function startServer() {
                   [normStatus, txId, txMethod, txRef]
                 ),
               ]);
+              if (normStatus === 'APPROVED' && prevOrderStatus && prevOrderStatus !== 'APPROVED') {
+                try {
+                  const parsedItems = JSON.parse(String(prevOrders[0].items_json || '[]'));
+                  const safeItems = sanitizeOrderItems(parsedItems);
+                  for (const it of safeItems) {
+                    await pool.execute(
+                      `UPDATE store_inventory
+                       SET stock_sold = stock_sold + ?,
+                           stock_available = GREATEST(0, stock_initial - (stock_sold + ?)),
+                           product_status = IF(GREATEST(0, stock_initial - (stock_sold + ?)) > 0, 'PRODUCTO_DISPONIBLE', 'AGOTADO')
+                       WHERE LOWER(product_name) = ?`,
+                      [it.qty, it.qty, it.qty, it.name.toLowerCase()]
+                    );
+                  }
+                } catch {
+                  // Ignore malformed items_json
+                }
+              }
             }
             if (!isFailure) {
               await pool.execute(

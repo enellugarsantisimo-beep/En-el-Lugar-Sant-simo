@@ -42,6 +42,9 @@ export const CartDrawer: React.FC = () => {
     removeItem,
     updateQuantity,
     clearCart,
+    getStockItem,
+    getMaxQtyForProduct,
+    refreshInventory,
   } = useCart();
 
   const [step, setStep] = useState<'cart' | 'checkout' | 'confirmed'>('cart');
@@ -226,8 +229,10 @@ export const CartDrawer: React.FC = () => {
     }
   };
 
-  const handleConfirmWhatsApp = () => {
+  const handleConfirmWhatsApp = async () => {
     if (!validateCustomer()) return;
+    setIsSubmitting(true);
+    setFormError(null);
     const orderCode = `#EELS-${Math.floor(1000 + Math.random() * 9000)}`;
     const whatsappUrl = buildWhatsAppOrderUrl(orderCode);
     const snapshotItems = items.map((it) => ({
@@ -240,29 +245,47 @@ export const CartDrawer: React.FC = () => {
     if (sessionToken) {
       headers.Authorization = `Bearer ${sessionToken}`;
     }
-    void fetch('/api/orders', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        orderCode,
-        customerName: customerName.trim(),
-        customerEmail: customerEmail.trim(),
-        customerPhone: customerPhone.trim(),
-        deliveryMethod,
-        shippingAddress: activeDelivery.requiresAddress ? shippingAddress.trim() : null,
-        shippingCity: activeDelivery.requiresAddress ? shippingCity.trim() : null,
-        subtotalCOP: Math.round(subtotalCOP),
-        shippingCOP: Math.round(shippingCostCOP),
-        totalCOP: Math.round(totalCOP),
-        items: snapshotItems,
-      }),
-    })
-      .then((r) => {
-        if (r.ok && sessionToken) {
+    try {
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orderCode,
+          customerName: customerName.trim(),
+          customerEmail: customerEmail.trim(),
+          customerPhone: customerPhone.trim(),
+          deliveryMethod,
+          shippingAddress: activeDelivery.requiresAddress ? shippingAddress.trim() : null,
+          shippingCity: activeDelivery.requiresAddress ? shippingCity.trim() : null,
+          subtotalCOP: Math.round(subtotalCOP),
+          shippingCOP: Math.round(shippingCostCOP),
+          totalCOP: Math.round(totalCOP),
+          items: snapshotItems,
+        }),
+      });
+      if (res.status === 409) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setFormError(
+          data.error ||
+            t(
+              'Uno o más productos no tienen suficiente inventario disponible.',
+              'One or more items exceed available stock.'
+            )
+        );
+        void refreshInventory();
+        return;
+      }
+      if (res.ok) {
+        void refreshInventory();
+        if (sessionToken) {
           void refreshAccount(sessionToken);
         }
-      })
-      .catch(() => {});
+      }
+    } catch {
+      // Allow WhatsApp order confirmation even if offline
+    } finally {
+      setIsSubmitting(false);
+    }
 
     setConfirmedOrder({
       orderCode,
@@ -400,26 +423,34 @@ export const CartDrawer: React.FC = () => {
                         </div>
 
                         <div className="mt-3 flex items-center justify-between gap-2">
-                          <div className="inline-flex items-center border border-slate-200 rounded-md overflow-hidden">
-                            <button
-                              type="button"
-                              onClick={() => updateQuantity(item.key, item.quantity - 1)}
-                              aria-label={t('Disminuir cantidad', 'Decrease quantity')}
-                              className="w-8 h-8 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
-                            >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="w-8 text-center text-xs font-semibold tabular-nums text-slate-900">
-                              {item.quantity}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => updateQuantity(item.key, item.quantity + 1)}
-                              aria-label={t('Aumentar cantidad', 'Increase quantity')}
-                              className="w-8 h-8 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
+                          <div className="flex flex-col gap-1">
+                            <div className="inline-flex items-center border border-slate-200 rounded-md overflow-hidden">
+                              <button
+                                type="button"
+                                onClick={() => updateQuantity(item.key, item.quantity - 1)}
+                                aria-label={t('Disminuir cantidad', 'Decrease quantity')}
+                                className="w-8 h-8 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="w-8 text-center text-xs font-semibold tabular-nums text-slate-900">
+                                {item.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={item.quantity >= getMaxQtyForProduct(item.productId)}
+                                onClick={() => updateQuantity(item.key, item.quantity + 1)}
+                                aria-label={t('Aumentar cantidad', 'Increase quantity')}
+                                className="w-8 h-8 flex items-center justify-center text-slate-600 hover:bg-slate-100 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            {getStockItem(item.productId) && (
+                              <span className="text-[10px] text-slate-500">
+                                {t('Máx. disp.:', 'Max avail.:')} {getMaxQtyForProduct(item.productId)}
+                              </span>
+                            )}
                           </div>
 
                           <span className="text-sm font-semibold text-slate-900 tabular-nums">

@@ -7,7 +7,10 @@ import {
   StoreProductVariant,
 } from '../data/storeData';
 
+import type { StoreInventoryItem } from '../types';
+
 const STORAGE_KEY = 'eels_store_cart_v1';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
 interface CartContextValue {
   items: CartItem[];
@@ -30,6 +33,11 @@ interface CartContextValue {
   updateQuantity: (key: string, quantity: number) => void;
   clearCart: () => void;
   recentlyAddedLabel: string | null;
+  inventoryMap: Record<string, StoreInventoryItem>;
+  inventoryLoaded: boolean;
+  refreshInventory: () => Promise<void>;
+  getStockItem: (productId: string) => StoreInventoryItem | undefined;
+  getMaxQtyForProduct: (productId: string) => number;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
@@ -74,6 +82,47 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [recentlyAddedLabel, setRecentlyAddedLabel] = useState<string | null>(null);
+  const [inventoryMap, setInventoryMap] = useState<Record<string, StoreInventoryItem>>({});
+  const [inventoryLoaded, setInventoryLoaded] = useState(false);
+
+  const refreshInventory = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/store/inventory`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => ({}))) as { items?: StoreInventoryItem[] };
+      if (Array.isArray(data.items)) {
+        const nextMap: Record<string, StoreInventoryItem> = {};
+        for (const item of data.items) {
+          if (item && typeof item.productId === 'string') {
+            nextMap[item.productId] = item;
+          }
+        }
+        setInventoryMap(nextMap);
+      }
+    } catch {
+      // Keep existing inventory state
+    } finally {
+      setInventoryLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshInventory();
+  }, [refreshInventory]);
+
+  const getStockItem = useCallback(
+    (productId: string) => inventoryMap[productId],
+    [inventoryMap]
+  );
+
+  const getMaxQtyForProduct = useCallback(
+    (productId: string) => {
+      const stock = inventoryMap[productId];
+      if (!stock) return 50;
+      return Math.max(0, stock.stockAvailable);
+    },
+    [inventoryMap]
+  );
 
   useEffect(() => {
     try {
@@ -96,17 +145,28 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       quantity = 1,
       options?: { openCart?: boolean }
     ) => {
-      const safeQty = Math.max(1, Math.min(50, Math.floor(quantity)));
+      const stock = inventoryMap[product.id];
+      const maxAllowed = stock ? Math.max(0, stock.stockAvailable) : 50;
+      if (maxAllowed <= 0) return;
+
+      const safeQty = Math.max(1, Math.min(maxAllowed, Math.floor(quantity)));
       const key = `${product.id}::${variant.id}`;
       const unitPriceCOP = product.priceCOP + (variant.priceDeltaCOP ?? 0);
 
       setItems((prev) => {
+        const currentProductQty = prev
+          .filter((it) => it.productId === product.id)
+          .reduce((sum, it) => sum + it.quantity, 0);
+        const remainingForProduct = Math.max(0, maxAllowed - currentProductQty);
+        if (remainingForProduct <= 0) return prev;
+        const addable = Math.min(safeQty, remainingForProduct);
+
         const idx = prev.findIndex((it) => it.key === key);
         if (idx >= 0) {
           const next = [...prev];
           next[idx] = {
             ...next[idx],
-            quantity: Math.min(50, next[idx].quantity + safeQty),
+            quantity: Math.min(maxAllowed, next[idx].quantity + addable),
           };
           return next;
         }
@@ -121,7 +181,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
             nameEs: product.nameEs,
             nameEn: product.nameEn,
             unitPriceCOP,
-            quantity: safeQty,
+            quantity: addable,
             image: product.image,
             imageFit: product.imageFit,
             imageBackdropClass: product.imageBackdropClass,
@@ -134,23 +194,39 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsDrawerOpen(true);
       }
     },
-    []
+    [inventoryMap]
   );
 
   const removeItem = useCallback((key: string) => {
     setItems((prev) => prev.filter((it) => it.key !== key));
   }, []);
 
-  const updateQuantity = useCallback((key: string, quantity: number) => {
-    const safeQty = Math.floor(quantity);
-    if (safeQty <= 0) {
-      setItems((prev) => prev.filter((it) => it.key !== key));
-      return;
-    }
-    setItems((prev) =>
-      prev.map((it) => (it.key === key ? { ...it, quantity: Math.min(50, safeQty) } : it))
-    );
-  }, []);
+  const updateQuantity = useCallback(
+    (key: string, quantity: number) => {
+      const safeQty = Math.floor(quantity);
+      if (safeQty <= 0) {
+        setItems((prev) => prev.filter((it) => it.key !== key));
+        return;
+      }
+      setItems((prev) => {
+        const target = prev.find((it) => it.key === key);
+        if (!target) return prev;
+        const stock = inventoryMap[target.productId];
+        const maxProductQty = stock ? Math.max(0, stock.stockAvailable) : 50;
+        const otherVariantsQty = prev
+          .filter((it) => it.productId === target.productId && it.key !== key)
+          .reduce((sum, it) => sum + it.quantity, 0);
+        const maxForLine = Math.max(0, maxProductQty - otherVariantsQty);
+        if (maxForLine <= 0) {
+          return prev.filter((it) => it.key !== key);
+        }
+        return prev.map((it) =>
+          it.key === key ? { ...it, quantity: Math.min(maxForLine, safeQty) } : it
+        );
+      });
+    },
+    [inventoryMap]
+  );
 
   const clearCart = useCallback(() => {
     setItems([]);
@@ -195,6 +271,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updateQuantity,
       clearCart,
       recentlyAddedLabel,
+      inventoryMap,
+      inventoryLoaded,
+      refreshInventory,
+      getStockItem,
+      getMaxQtyForProduct,
     }),
     [
       items,
@@ -210,6 +291,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updateQuantity,
       clearCart,
       recentlyAddedLabel,
+      inventoryMap,
+      inventoryLoaded,
+      refreshInventory,
+      getStockItem,
+      getMaxQtyForProduct,
     ]
   );
 

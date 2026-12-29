@@ -11,7 +11,7 @@ interface ProductDetailModalProps {
 
 export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product, onClose }) => {
   const { lang, t } = useLanguage();
-  const { addItem } = useCart();
+  const { addItem, getStockItem, getMaxQtyForProduct } = useCart();
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [quantity, setQuantity] = useState(1);
   const [imageError, setImageError] = useState(false);
@@ -42,12 +42,24 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
   const unitPrice = product.priceCOP + (activeVariant?.priceDeltaCOP ?? 0);
   const name = lang === 'es' ? product.nameEs : product.nameEn;
   const category = lang === 'es' ? product.categoryLabelEs : product.categoryLabelEn;
-  const availability = lang === 'es' ? product.availabilityEs : product.availabilityEn;
+  const stockItem = getStockItem(product.id);
+  const maxQty = getMaxQtyForProduct(product.id);
+  const isSoldOut = maxQty <= 0;
+  const effectiveQty = isSoldOut ? 0 : Math.min(quantity, maxQty);
+  const availability = stockItem
+    ? isSoldOut
+      ? t('Agotado', 'Out of stock')
+      : stockItem.productStatus === 'EN_ENVIO'
+      ? t(`En envío · ${stockItem.stockAvailable} disponibles`, `In transit · ${stockItem.stockAvailable} available`)
+      : t(`Producto disponible · ${stockItem.stockAvailable} disponibles`, `Available · ${stockItem.stockAvailable} available`)
+    : lang === 'es'
+    ? product.availabilityEs
+    : product.availabilityEn;
   const details = lang === 'es' ? product.detailsEs : product.detailsEn;
 
   const handleAddToCart = (openCart: boolean) => {
-    if (!activeVariant) return;
-    addItem(product, activeVariant, quantity, { openCart });
+    if (!activeVariant || isSoldOut) return;
+    addItem(product, activeVariant, effectiveQty, { openCart });
     if (openCart) {
       onClose();
     } else {
@@ -171,20 +183,22 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
               <div className="inline-flex items-center border border-slate-300 rounded-lg overflow-hidden shrink-0">
                 <button
                   type="button"
+                  disabled={isSoldOut}
                   onClick={() => setQuantity((q) => Math.max(1, q - 1))}
                   aria-label={t('Disminuir cantidad', 'Decrease quantity')}
-                  className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                  className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition-colors cursor-pointer"
                 >
                   <Minus className="w-4 h-4" />
                 </button>
                 <span className="w-10 text-center text-sm font-semibold tabular-nums text-slate-900">
-                  {quantity}
+                  {effectiveQty}
                 </span>
                 <button
                   type="button"
-                  onClick={() => setQuantity((q) => Math.min(50, q + 1))}
+                  disabled={isSoldOut || effectiveQty >= maxQty}
+                  onClick={() => setQuantity((q) => Math.min(maxQty, q + 1))}
                   aria-label={t('Aumentar cantidad', 'Increase quantity')}
-                  className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                  className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition-colors cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                 </button>
@@ -192,10 +206,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
 
               <button
                 type="button"
+                disabled={isSoldOut}
                 onClick={() => handleAddToCart(false)}
-                className="flex-1 h-10 px-5 bg-[#306692] hover:bg-[#245075] text-white text-sm font-semibold rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                className="flex-1 h-10 px-5 bg-[#306692] hover:bg-[#245075] disabled:bg-slate-200 disabled:text-slate-500 text-white text-sm font-semibold rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
               >
-                {justAdded ? (
+                {isSoldOut ? (
+                  <span>{t('Producto agotado', 'Out of stock')}</span>
+                ) : justAdded ? (
                   <>
                     <Check className="w-4 h-4" />
                     <span>{t('Agregado', 'Added')}</span>
@@ -209,13 +226,23 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
               </button>
             </div>
 
+            {stockItem && !isSoldOut && (
+              <p className="text-[11px] text-slate-500">
+                {t(
+                  `Límite disponible según inventario actual: ${maxQty} unidad(es).`,
+                  `Current stock limit: ${maxQty} unit(s).`
+                )}
+              </p>
+            )}
+
             <button
               type="button"
+              disabled={isSoldOut}
               onClick={() => handleAddToCart(true)}
-              className="w-full h-10 px-5 bg-white hover:bg-slate-50 text-[#245075] border border-[#306692]/40 text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="w-full h-10 px-5 bg-white hover:bg-slate-50 disabled:opacity-50 text-[#245075] border border-[#306692]/40 text-sm font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
             >
               {t('Comprar ahora', 'Buy now')} ·{' '}
-              <span className="tabular-nums">{formatCOP(unitPrice * quantity)}</span>
+              <span className="tabular-nums">{formatCOP(unitPrice * Math.max(1, effectiveQty))}</span>
             </button>
           </div>
 

@@ -22,13 +22,17 @@ import {
   Lock,
   ArrowRight,
   ShieldCheck,
+  Truck,
+  ExternalLink,
 } from 'lucide-react';
 import type {
+  FulfillmentStatus,
   PageId,
   UserActivity,
   UserOrder,
   UserOneTimeDonation,
 } from '../types';
+import { INTERRAPIDISIMO_TRACKING_URL } from '../data/storeData';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -93,6 +97,47 @@ function formatDate(value: string | null | undefined, lang: 'es' | 'en'): string
     day: 'numeric',
   }).format(parsed);
 }
+
+const FULFILLMENT_STATUS_META: Record<
+  FulfillmentStatus,
+  { labelEs: string; labelEn: string; cls: string }
+> = {
+  PREPARANDO: {
+    labelEs: 'Preparando',
+    labelEn: 'Preparing',
+    cls: 'text-slate-700 bg-slate-100 border-slate-200',
+  },
+  PRODUCTO_DISPONIBLE: {
+    labelEs: 'Producto disponible',
+    labelEn: 'Available',
+    cls: 'text-emerald-800 bg-emerald-50 border-emerald-200',
+  },
+  AGOTADO: {
+    labelEs: 'Agotado',
+    labelEn: 'Out of stock',
+    cls: 'text-rose-800 bg-rose-50 border-rose-200',
+  },
+  YA_ENVIADO: {
+    labelEs: 'Ya enviado',
+    labelEn: 'Dispatched',
+    cls: 'text-[#306692] bg-[#f0f6fd] border-[#306692]/25',
+  },
+  EN_ENVIO: {
+    labelEs: 'En envío',
+    labelEn: 'In transit',
+    cls: 'text-sky-800 bg-sky-50 border-sky-200',
+  },
+  POR_ENTREGAR: {
+    labelEs: 'Por entregar',
+    labelEn: 'Out for delivery',
+    cls: 'text-amber-800 bg-amber-50 border-amber-200',
+  },
+  ENTREGADO: {
+    labelEs: 'Entregado',
+    labelEn: 'Delivered',
+    cls: 'text-emerald-800 bg-emerald-50 border-emerald-300',
+  },
+};
 
 function getOrderStatusMeta(status: UserOrder['status'], lang: 'es' | 'en') {
   switch (status) {
@@ -238,6 +283,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     clearAuthSession,
     setSubscriptions,
     refreshAccount,
+    setReplacingSubscription,
   } = useAuth();
 
   const [activeTab, setActiveTab] = useState<AccountTab>('overview');
@@ -247,12 +293,9 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [cancellingSourceId, setCancellingSourceId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Edit profile state
+  // Edit profile state (email, documentType, documentNumber are strictly read-only for security)
   const [editFirstNames, setEditFirstNames] = useState(user?.firstNames || '');
   const [editLastNames, setEditLastNames] = useState(user?.lastNames || '');
-  const [editDocType, setEditDocType] = useState<DonorDocumentType>(user?.documentType || 'CC');
-  const [editDocNumber, setEditDocNumber] = useState(user?.documentNumber || '');
-  const [editEmail, setEditEmail] = useState(user?.email || '');
   const [editPhone, setEditPhone] = useState(user?.phone || '');
   const [savingProfile, setSavingProfile] = useState(false);
 
@@ -269,9 +312,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     if (user) {
       setEditFirstNames(user.firstNames);
       setEditLastNames(user.lastNames);
-      setEditDocType(user.documentType);
-      setEditDocNumber(user.documentNumber);
-      setEditEmail(user.email);
       setEditPhone(user.phone);
     }
   }, [user]);
@@ -440,9 +480,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
         body: JSON.stringify({
           firstNames: editFirstNames.trim(),
           lastNames: editLastNames.trim(),
-          documentType: editDocType,
-          documentNumber: editDocNumber.replace(/[^a-zA-Z0-9]/g, '').toUpperCase(),
-          email: editEmail.trim(),
           phone: editPhone.trim(),
         }),
       });
@@ -979,6 +1016,45 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                           {order.shippingCity ? ` · ${order.shippingCity}` : ''}
                         </p>
                       )}
+                      {(() => {
+                        const fMeta =
+                          FULFILLMENT_STATUS_META[order.fulfillmentStatus || 'PREPARANDO'] ||
+                          FULFILLMENT_STATUS_META.PREPARANDO;
+                        return (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-slate-600 font-medium">
+                                <Truck className="w-3.5 h-3.5 text-[#306692]" />
+                                <span>
+                                  {order.deliveryMethod === 'pickup'
+                                    ? t('Retiro en sede Bogotá', 'Church pickup Bogotá')
+                                    : order.carrier || 'Interrapidísimo'}
+                                </span>
+                              </span>
+                              <span className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold ${fMeta.cls}`}>
+                                {lang === 'es' ? fMeta.labelEs : fMeta.labelEn}
+                              </span>
+                            </div>
+                            {order.trackingNumber ? (
+                              <a
+                                href={INTERRAPIDISIMO_TRACKING_URL}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#f0f6fd] border border-[#306692]/25 text-[#306692] hover:bg-[#e1edf9] text-[11px] font-semibold transition-colors"
+                              >
+                                <span className="font-mono">
+                                  {t('Guía:', 'Tracking:')} {order.trackingNumber}
+                                </span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            ) : order.deliveryMethod !== 'pickup' ? (
+                              <span className="text-[11px] text-slate-400">
+                                {t('Guía pendiente de asignar', 'Tracking pending')}
+                              </span>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -1053,35 +1129,54 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                               </button>
                             )}
                             {canCancel && (
-                              confirmCancelSourceId === sub.paymentSourceId ? (
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={cancellingSourceId === sub.paymentSourceId}
-                                    onClick={() => handleCancelSubscription(sub.paymentSourceId)}
-                                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
-                                  >
-                                    {cancellingSourceId === sub.paymentSourceId
-                                      ? t('Desvinculando...', 'Unlinking...')
-                                      : t('Confirmar', 'Confirm')}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmCancelSourceId(null)}
-                                    className="px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-                                  >
-                                    {t('No', 'No')}
-                                  </button>
-                                </div>
-                              ) : (
+                              <>
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmCancelSourceId(sub.paymentSourceId)}
-                                  className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-[11px] font-semibold cursor-pointer"
+                                  onClick={() => {
+                                    setReplacingSubscription({
+                                      paymentSourceId: sub.paymentSourceId,
+                                      donationType: sub.donationType,
+                                      amountCOP: sub.amountCOP,
+                                      frequency: sub.frequency,
+                                      maskedLabel: sub.maskedLabel,
+                                    });
+                                    onNavigate('dona');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#306692]/30 text-[#306692] hover:bg-[#f0f6fd] text-[11px] font-semibold cursor-pointer"
                                 >
-                                  {t('Desvincular', 'Unlink')}
+                                  <CreditCard className="w-3 h-3" />
+                                  <span>{t('Cambiar método de pago', 'Change payment method')}</span>
                                 </button>
-                              )
+                                {confirmCancelSourceId === sub.paymentSourceId ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={cancellingSourceId === sub.paymentSourceId}
+                                      onClick={() => handleCancelSubscription(sub.paymentSourceId)}
+                                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                                    >
+                                      {cancellingSourceId === sub.paymentSourceId
+                                        ? t('Desvinculando...', 'Unlinking...')
+                                        : t('Confirmar', 'Confirm')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmCancelSourceId(null)}
+                                      className="px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                                    >
+                                      {t('No', 'No')}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmCancelSourceId(sub.paymentSourceId)}
+                                    className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    {t('Desvincular', 'Unlink')}
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>
@@ -1254,13 +1349,14 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {t('Tipo de documento', 'Document type')} *
+                <label className="flex items-center gap-1 text-xs font-semibold text-slate-600 mb-1">
+                  <Lock className="w-3 h-3 text-slate-400" />
+                  <span>{t('Tipo de documento (bloqueado)', 'Document type (locked)')}</span>
                 </label>
                 <select
-                  value={editDocType}
-                  onChange={(e) => setEditDocType(e.target.value as DonorDocumentType)}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                  disabled
+                  value={user.documentType}
+                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-slate-100 text-slate-500 cursor-not-allowed"
                 >
                   {DOCUMENT_TYPES.map((dt) => (
                     <option key={dt.value} value={dt.value}>
@@ -1270,27 +1366,29 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {t('Número de documento', 'Document number')} *
+                <label className="flex items-center gap-1 text-xs font-semibold text-slate-600 mb-1">
+                  <Lock className="w-3 h-3 text-slate-400" />
+                  <span>{t('Número de documento (bloqueado)', 'Document number (locked)')}</span>
                 </label>
                 <input
                   type="text"
-                  required
-                  value={editDocNumber}
-                  onChange={(e) => setEditDocNumber(e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase())}
-                  className="w-full px-3.5 py-2 text-sm font-mono border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                  readOnly
+                  disabled
+                  value={user.documentNumber}
+                  className="w-full px-3.5 py-2 text-sm font-mono border border-slate-200 rounded-xl bg-slate-100 text-slate-500 cursor-not-allowed"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {t('Correo electrónico', 'Email address')} *
+                <label className="flex items-center gap-1 text-xs font-semibold text-slate-600 mb-1">
+                  <Lock className="w-3 h-3 text-slate-400" />
+                  <span>{t('Correo electrónico (bloqueado)', 'Email address (locked)')}</span>
                 </label>
                 <input
                   type="email"
-                  required
-                  value={editEmail}
-                  onChange={(e) => setEditEmail(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                  readOnly
+                  disabled
+                  value={user.email}
+                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-slate-100 text-slate-500 cursor-not-allowed"
                 />
               </div>
               <div>
@@ -1306,10 +1404,15 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                 />
               </div>
             </div>
-            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-              <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-[#306692]" />
-                <span>{t('No se permiten correos ni documentos duplicados.', 'Duplicate emails and IDs are not allowed.')}</span>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+              <p className="text-[11px] text-slate-500 flex items-start gap-1.5 max-w-xl">
+                <ShieldCheck className="w-4 h-4 text-[#306692] shrink-0 mt-0.5" />
+                <span>
+                  {t(
+                    'Por temas de seguridad, tu correo y número de documento no se pueden editar. Si requieres un cambio excepcional, comunícate con Tesorería.',
+                    'For security reasons, your email and ID number cannot be edited. Contact church treasury if an exceptional change is needed.'
+                  )}
+                </span>
               </p>
               <button
                 type="submit"

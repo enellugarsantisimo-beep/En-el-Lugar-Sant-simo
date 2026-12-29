@@ -145,6 +145,8 @@ export const DonatePage: React.FC<DonatePageProps> = ({
     setAuthSession,
     setSubscriptions: setDonorSubscriptions,
     refreshAccount,
+    replacingSubscription,
+    setReplacingSubscription,
   } = useAuth();
   const [dbConfigured, setDbConfigured] = useState<boolean | null>(globalDbConfigured);
   const [resetTokenFromUrl, setResetTokenFromUrl] = useState<string | null>(null);
@@ -162,6 +164,30 @@ export const DonatePage: React.FC<DonatePageProps> = ({
       setDonorPhone((prev) => prev || donorUser.phone);
     }
   }, [donorUser]);
+
+  // Prefill recurring donation form when replacing an existing payment method
+  useEffect(() => {
+    if (!replacingSubscription) return;
+    const validFreq = ['15_days', '1_month', '3_months', '6_months'].includes(
+      replacingSubscription.frequency
+    )
+      ? (replacingSubscription.frequency as RecurringFrequency)
+      : '1_month';
+    setFrequency(validFreq);
+    if ((WOMPI_DONATION_TYPES as readonly string[]).includes(replacingSubscription.donationType)) {
+      setDonationType(
+        replacingSubscription.donationType as (typeof WOMPI_DONATION_TYPES)[number]
+      );
+    }
+    if (replacingSubscription.amountCOP >= 1500) {
+      setCustomAmount(String(Math.round(replacingSubscription.amountCOP)));
+    }
+    setWompiError(null);
+    setRecurringSuccess(null);
+    setTimeout(() => {
+      document.getElementById('pasarela-wompi')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 120);
+  }, [replacingSubscription]);
 
   // Tokenization & Recurring State
   const [tokenMethod, setTokenMethod] = useState<TokenizationMethod>('CARD');
@@ -552,6 +578,9 @@ export const DonatePage: React.FC<DonatePageProps> = ({
           acceptanceToken: info.acceptance.acceptanceToken,
           personalAuthToken: info.acceptance.personalAuthToken,
           maskedLabel,
+          ...(replacingSubscription
+            ? { replacePaymentSourceId: replacingSubscription.paymentSourceId }
+            : {}),
         }),
       });
 
@@ -594,6 +623,10 @@ export const DonatePage: React.FC<DonatePageProps> = ({
         frequency: newPlan.frequency,
         autoBillingSaved: Boolean(psData.autoBillingSaved),
       });
+
+      if (replacingSubscription) {
+        setReplacingSubscription(null);
+      }
 
       if (donorSessionToken) {
         void refreshAccount(donorSessionToken);
@@ -1013,8 +1046,38 @@ export const DonatePage: React.FC<DonatePageProps> = ({
               </div>
             </div>
 
+            {/* Replacing payment method banner */}
+            {replacingSubscription && (
+              <div className="p-4 rounded-2xl bg-[#f0f6fd] border border-[#306692]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5 text-xs text-slate-800">
+                  <p className="font-bold text-[#306692] flex items-center gap-1.5">
+                    <CreditCard className="w-4 h-4 shrink-0" />
+                    <span>
+                      {t(
+                        `Estás cambiando el método de pago de tu donación (${replacingSubscription.maskedLabel})`,
+                        `Changing payment method for your donation (${replacingSubscription.maskedLabel})`
+                      )}
+                    </span>
+                  </p>
+                  <p className="text-slate-600">
+                    {t(
+                      'Tu medio anterior se desvinculará automáticamente cuando el nuevo quede aprobado, sin cobros duplicados.',
+                      'Your previous payment method will automatically unlink once the new one is approved, with no duplicate charges.'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplacingSubscription(null)}
+                  className="text-xs font-semibold text-slate-700 hover:text-slate-900 underline shrink-0 self-start sm:self-center cursor-pointer"
+                >
+                  {t('Cancelar cambio', 'Cancel change')}
+                </button>
+              </div>
+            )}
+
             {/* Donor Profile Ecosystem: ONLY shown when recurring frequency (15 days+) is chosen OR a password recovery link is opened */}
-            {(frequency !== 'once' || Boolean(resetTokenFromUrl)) && (
+            {(frequency !== 'once' || Boolean(resetTokenFromUrl) || Boolean(replacingSubscription)) && (
               <DonorProfileSection
                 embedded
                 dbConfigured={dbConfigured}
@@ -1040,6 +1103,15 @@ export const DonatePage: React.FC<DonatePageProps> = ({
                   }
                 }}
                 onSubscriptionsChange={setDonorSubscriptions}
+                onReplacePaymentMethod={(sub) => {
+                  setReplacingSubscription({
+                    paymentSourceId: sub.paymentSourceId,
+                    donationType: sub.donationType,
+                    amountCOP: sub.amountCOP,
+                    frequency: sub.frequency,
+                    maskedLabel: sub.maskedLabel,
+                  });
+                }}
               />
             )}
 

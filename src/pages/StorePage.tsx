@@ -11,6 +11,7 @@ import {
 import { useLanguage } from '../context/LanguageContext';
 import { useCart } from '../context/CartContext';
 import { ProductDetailModal } from '../components/store/ProductDetailModal';
+import { StoreAdminPanel } from '../components/store/StoreAdminPanel';
 import {
   ChevronLeft,
   ChevronRight,
@@ -22,6 +23,7 @@ import {
   HeartHandshake,
   ArrowDown,
   X,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 interface StorePageProps {
@@ -31,7 +33,15 @@ interface StorePageProps {
 
 export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
   const { lang, t } = useLanguage();
-  const { addItem, totalItems, openDrawer, recentlyAddedLabel } = useCart();
+  const {
+    addItem,
+    totalItems,
+    openDrawer,
+    recentlyAddedLabel,
+    getStockItem,
+    getMaxQtyForProduct,
+    refreshInventory,
+  } = useCart();
 
   const [heroSlide, setHeroSlide] = useState<0 | 1 | 2>(0);
   const [isHeroHovered, setIsHeroHovered] = useState(false);
@@ -40,6 +50,7 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
   const [activeProduct, setActiveProduct] = useState<StoreProduct | null>(null);
   const [addedFeedbackId, setAddedFeedbackId] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [isAdminOpen, setIsAdminOpen] = useState(false);
 
   useEffect(() => {
     if (isHeroHovered) return;
@@ -65,6 +76,8 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
 
   const handleQuickAdd = (product: StoreProduct, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    const maxQty = getMaxQtyForProduct(product.id);
+    if (maxQty <= 0) return;
     const defaultVariant = product.variants[0];
     if (!defaultVariant) return;
     addItem(product, defaultVariant, 1);
@@ -325,17 +338,27 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={openDrawer}
-            className="self-start lg:self-auto h-10 px-5 bg-[#245075] hover:bg-[#306692] text-white text-sm font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <ShoppingBag className="w-4 h-4" />
-            <span>
-              {t('Ver carrito', 'View cart')}
-              {totalItems > 0 && <span className="ml-1.5 tabular-nums">({totalItems})</span>}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsAdminOpen(true)}
+              className="h-10 px-4 bg-white hover:bg-[#f0f6fd] text-[#245075] border border-[#306692]/30 text-xs sm:text-sm font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-[#306692]" />
+              <span>{t('Administrar stock', 'Manage stock')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={openDrawer}
+              className="h-10 px-5 bg-[#245075] hover:bg-[#306692] text-white text-sm font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span>
+                {t('Ver carrito', 'View cart')}
+                {totalItems > 0 && <span className="ml-1.5 tabular-nums">({totalItems})</span>}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Filter Bar & Search */}
@@ -413,6 +436,9 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
               const category = lang === 'es' ? product.categoryLabelEs : product.categoryLabelEn;
               const subtitle = lang === 'es' ? product.subtitleEs : product.subtitleEn;
               const isAdded = addedFeedbackId === product.id;
+              const stockItem = getStockItem(product.id);
+              const isSoldOut = Boolean(stockItem && stockItem.stockAvailable <= 0);
+              const availableQty = stockItem ? stockItem.stockAvailable : null;
 
               return (
                 <article
@@ -461,6 +487,26 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
                       <h3 className="text-base font-semibold text-slate-900 leading-snug group-hover:text-[#306692] transition-colors">
                         {name}
                       </h3>
+                      {stockItem && (
+                        <p
+                          className={`text-[11px] font-semibold ${
+                            isSoldOut
+                              ? 'text-rose-700'
+                              : stockItem.productStatus === 'EN_ENVIO'
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {isSoldOut
+                            ? t('Agotado', 'Out of stock')
+                            : stockItem.productStatus === 'EN_ENVIO'
+                            ? t(`En envío · ${availableQty} und.`, `In transit · ${availableQty} left`)
+                            : t(
+                                `Producto disponible · ${availableQty} und.`,
+                                `Available · ${availableQty} left`
+                              )}
+                        </p>
+                      )}
                     </div>
 
                     <div className="mt-auto pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
@@ -478,14 +524,19 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
 
                       <button
                         type="button"
+                        disabled={isSoldOut}
                         onClick={(e) => handleQuickAdd(product, e)}
-                        className={`h-9 px-3.5 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-                          isAdded
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-[#306692] hover:bg-[#245075] text-white'
+                        className={`h-9 px-3.5 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                          isSoldOut
+                            ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                            : isAdded
+                            ? 'bg-emerald-600 text-white cursor-pointer'
+                            : 'bg-[#306692] hover:bg-[#245075] text-white cursor-pointer'
                         }`}
                       >
-                        {isAdded ? (
+                        {isSoldOut ? (
+                          <span>{t('Agotado', 'Sold out')}</span>
+                        ) : isAdded ? (
                           <>
                             <Check className="w-3.5 h-3.5" />
                             <span>{t('Listo', 'Added')}</span>
@@ -574,6 +625,13 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
       <ProductDetailModal
         product={activeProduct}
         onClose={() => setActiveProduct(null)}
+      />
+
+      {/* Google Sheets Admin Stock & Tracking Panel */}
+      <StoreAdminPanel
+        isOpen={isAdminOpen}
+        onClose={() => setIsAdminOpen(false)}
+        onInventorySynced={refreshInventory}
       />
     </div>
   );

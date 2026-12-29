@@ -20,6 +20,30 @@ export interface UserOrderItem {
   unitPriceCOP: number;
 }
 
+export type FulfillmentStatus =
+  | 'PREPARANDO'
+  | 'PRODUCTO_DISPONIBLE'
+  | 'AGOTADO'
+  | 'YA_ENVIADO'
+  | 'EN_ENVIO'
+  | 'POR_ENTREGAR'
+  | 'ENTREGADO';
+
+export type StoreStockStatus = 'PRODUCTO_DISPONIBLE' | 'AGOTADO' | 'EN_ENVIO';
+
+export interface StoreInventoryItem {
+  productId: string;
+  productName: string;
+  category: string;
+  variantLabel: string;
+  stockInitial: number;
+  stockSold: number;
+  stockAvailable: number;
+  unitPriceCOP: number;
+  productStatus: StoreStockStatus;
+  updatedAt?: string;
+}
+
 export interface UserOrder {
   id: number;
   orderCode: string;
@@ -37,6 +61,9 @@ export interface UserOrder {
   totalCOP: number;
   paymentMethod: 'WOMPI' | 'WHATSAPP';
   status: 'PENDING' | 'APPROVED' | 'DECLINED' | 'VOIDED' | 'ERROR' | 'REQUESTED';
+  fulfillmentStatus: FulfillmentStatus;
+  carrier: string;
+  trackingNumber: string | null;
   createdAt: string;
   updatedAt?: string;
 }

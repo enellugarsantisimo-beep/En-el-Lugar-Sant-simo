@@ -30,6 +30,14 @@ export interface LogActivityPayload {
   isConfidential?: boolean;
 }
 
+export interface ReplacingSubscription {
+  paymentSourceId: string;
+  donationType: string;
+  amountCOP: number;
+  frequency: string;
+  maskedLabel: string;
+}
+
 interface AuthContextValue {
   sessionToken: string | null;
   user: DonorUser | null;
@@ -41,6 +49,8 @@ interface AuthContextValue {
   dbConfigured: boolean | null;
   pendingResetToken: string | null;
   clearPendingResetToken: () => void;
+  replacingSubscription: ReplacingSubscription | null;
+  setReplacingSubscription: (sub: ReplacingSubscription | null) => void;
   setAuthSession: (
     token: string | null,
     user: DonorUser | null,
@@ -87,6 +97,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [pendingResetToken, setPendingResetToken] = useState<string | null>(() =>
     extractResetTokenFromUrl()
   );
+  const [replacingSubscription, setReplacingSubscription] = useState<ReplacingSubscription | null>(null);
 
   // Check backend DB availability once on mount
   useEffect(() => {
@@ -141,6 +152,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setOrders([]);
     setDonations([]);
     setActivities([]);
+    setReplacingSubscription(null);
   }, []);
 
   const setAuthSession = useCallback(
@@ -233,6 +245,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         dbConfigured,
         pendingResetToken,
         clearPendingResetToken,
+        replacingSubscription,
+        setReplacingSubscription,
         setAuthSession,
         clearAuthSession,
         setSubscriptions,

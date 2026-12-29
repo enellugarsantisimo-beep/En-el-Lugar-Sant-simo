@@ -21,6 +21,7 @@ import {
   Database,
   ArrowLeft,
   MailCheck,
+  Lock,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import type { AccountSnapshot } from '../../context/AuthContext';
@@ -99,6 +100,7 @@ interface DonorProfileSectionProps {
   ) => void;
   onSubscriptionsChange: (subscriptions: DonorSubscription[]) => void;
   onUseProfileInDonation?: (user: DonorUser) => void;
+  onReplacePaymentMethod?: (sub: DonorSubscription) => void;
 }
 
 const DOCUMENT_TYPES: { value: DonorDocumentType; labelEs: string; labelEn: string }[] = [
@@ -186,6 +188,7 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
   onAuthChange,
   onSubscriptionsChange,
   onUseProfileInDonation,
+  onReplacePaymentMethod,
 }) => {
   const { lang, t } = useLanguage();
 
@@ -227,12 +230,9 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
   const [cancellingSourceId, setCancellingSourceId] = useState<string | null>(null);
   const [dashboardFeedback, setDashboardFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Edit profile form state
+  // Edit profile form state (email, documentType, documentNumber are strictly read-only for security)
   const [editFirstNames, setEditFirstNames] = useState('');
   const [editLastNames, setEditLastNames] = useState('');
-  const [editDocType, setEditDocType] = useState<DonorDocumentType>('CC');
-  const [editDocNumber, setEditDocNumber] = useState('');
-  const [editEmail, setEditEmail] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
@@ -265,9 +265,6 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
     if (user) {
       setEditFirstNames(user.firstNames);
       setEditLastNames(user.lastNames);
-      setEditDocType(user.documentType);
-      setEditDocNumber(user.documentNumber);
-      setEditEmail(user.email);
       setEditPhone(user.phone);
     }
   }, [user]);
@@ -619,9 +616,6 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
         body: JSON.stringify({
           firstNames: editFirstNames.trim(),
           lastNames: editLastNames.trim(),
-          documentType: editDocType,
-          documentNumber: editDocNumber.replace(/[^a-zA-Z0-9]/g, '').toUpperCase(),
-          email: editEmail.trim(),
           phone: editPhone.trim(),
         }),
       });
@@ -1521,7 +1515,17 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
                             </button>
 
                             {canCancel && (
-                              <>
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                {onReplacePaymentMethod && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onReplacePaymentMethod(sub)}
+                                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#306692] hover:text-[#245075] cursor-pointer"
+                                  >
+                                    <CreditCard className="w-3.5 h-3.5" />
+                                    <span>{t('Cambiar método de pago', 'Change payment method')}</span>
+                                  </button>
+                                )}
                                 {confirmCancelSourceId === sub.paymentSourceId ? (
                                   <div className="flex items-center gap-2">
                                     <button
@@ -1553,7 +1557,7 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
                                     <span>{t('Desvincular método', 'Unlink method')}</span>
                                   </button>
                                 )}
-                              </>
+                              </div>
                             )}
                           </div>
 
@@ -1622,14 +1626,15 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
                     />
                   </div>
                   <div>
-                    <label htmlFor="donor-edit-doctype" className="block text-xs font-semibold text-slate-700 mb-1">
-                      {t('Tipo de documento', 'Document type')}
+                    <label htmlFor="donor-edit-doctype" className="flex items-center gap-1 text-xs font-semibold text-slate-600 mb-1">
+                      <Lock className="w-3 h-3 text-slate-400" />
+                      <span>{t('Tipo de documento (bloqueado)', 'Document type (locked)')}</span>
                     </label>
                     <select
                       id="donor-edit-doctype"
-                      value={editDocType}
-                      onChange={(e) => setEditDocType(e.target.value as DonorDocumentType)}
-                      className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      disabled
+                      value={user.documentType}
+                      className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-slate-100 text-slate-500 cursor-not-allowed"
                     >
                       {DOCUMENT_TYPES.map((dt) => (
                         <option key={dt.value} value={dt.value}>
@@ -1639,29 +1644,31 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label htmlFor="donor-edit-docnum" className="block text-xs font-semibold text-slate-700 mb-1">
-                      {t('Número de documento', 'Document number')}
+                    <label htmlFor="donor-edit-docnum" className="flex items-center gap-1 text-xs font-semibold text-slate-600 mb-1">
+                      <Lock className="w-3 h-3 text-slate-400" />
+                      <span>{t('Número de documento (bloqueado)', 'Document number (locked)')}</span>
                     </label>
                     <input
                       id="donor-edit-docnum"
                       type="text"
-                      required
-                      value={editDocNumber}
-                      onChange={(e) => setEditDocNumber(e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase())}
-                      className="w-full px-3.5 py-2 text-sm font-mono border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      readOnly
+                      disabled
+                      value={user.documentNumber}
+                      className="w-full px-3.5 py-2 text-sm font-mono border border-slate-200 rounded-xl bg-slate-100 text-slate-500 cursor-not-allowed"
                     />
                   </div>
                   <div>
-                    <label htmlFor="donor-edit-email" className="block text-xs font-semibold text-slate-700 mb-1">
-                      {t('Correo electrónico', 'Email address')}
+                    <label htmlFor="donor-edit-email" className="flex items-center gap-1 text-xs font-semibold text-slate-600 mb-1">
+                      <Lock className="w-3 h-3 text-slate-400" />
+                      <span>{t('Correo electrónico (bloqueado)', 'Email address (locked)')}</span>
                     </label>
                     <input
                       id="donor-edit-email"
                       type="email"
-                      required
-                      value={editEmail}
-                      onChange={(e) => setEditEmail(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      readOnly
+                      disabled
+                      value={user.email}
+                      className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl bg-slate-100 text-slate-500 cursor-not-allowed"
                     />
                   </div>
                   <div>
@@ -1678,7 +1685,16 @@ export const DonorProfileSection: React.FC<DonorProfileSectionProps> = ({
                     />
                   </div>
                 </div>
-                <div className="flex justify-end">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-[11px] text-slate-500 flex items-start gap-1.5 max-w-lg">
+                    <ShieldCheck className="w-4 h-4 text-[#306692] shrink-0 mt-0.5" />
+                    <span>
+                      {t(
+                        'Por temas de seguridad, tu correo y cédula no se pueden editar.',
+                        'For security reasons, your email and ID number cannot be edited.'
+                      )}
+                    </span>
+                  </p>
                   <button
                     type="submit"
                     disabled={savingProfile}
