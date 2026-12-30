@@ -133,6 +133,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   const [googleUser, setGoogleUser] = useState<SheetsAdminUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [authConfigReady, setAuthConfigReady] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [unauthorizedDomain, setUnauthorizedDomain] = useState(false);
 
@@ -177,9 +178,23 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
 
   const customIdSet = useMemo(() => new Set(customProductIds), [customProductIds]);
 
+  // Preload OAuth Client ID as soon as Store mounts so clicking Sign in with Google stays synchronous
+  useEffect(() => {
+    let active = true;
+    void preloadGoogleAuthConfig().finally(() => {
+      if (active) setAuthConfigReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
-    void preloadGoogleAuthConfig();
+    let active = true;
+    void preloadGoogleAuthConfig().finally(() => {
+      if (active) setAuthConfigReady(true);
+    });
     const unsub = initGoogleSheetsAuth(
       (user, token) => {
         setGoogleUser(user);
@@ -193,7 +208,10 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         setOrderEdits({});
       }
     );
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [isOpen]);
 
   useEffect(() => {
@@ -349,6 +367,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
     } finally {
       setSigningIn(false);
     }
+  };
+
+  const handleRetryConfig = async () => {
+    setAuthConfigReady(false);
+    setFeedback(null);
+    setUnauthorizedDomain(false);
+    await preloadGoogleAuthConfig({ force: true });
+    setAuthConfigReady(true);
   };
 
   const handleSignOut = async () => {
@@ -923,6 +949,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                           )}
                         </li>
                       </ol>
+                      <button
+                        type="button"
+                        onClick={() => void handleRetryConfig()}
+                        className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#306692] hover:underline cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>{t('Volver a verificar configuración', 'Re-check configuration')}</span>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -934,12 +968,18 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                   <button
                     type="button"
                     onClick={handleSignIn}
-                    disabled={signingIn}
+                    disabled={signingIn || !authConfigReady}
                     className="inline-flex items-center justify-center gap-3 h-11 px-6 rounded-md bg-white hover:bg-[#f8f9fa] border border-[#747775] text-[#1f1f1f] text-sm font-medium shadow-xs transition-colors cursor-pointer disabled:opacity-60"
                   >
-                    {signingIn ? <Loader2 className="w-4 h-4 animate-spin text-[#306692]" /> : <GoogleGIcon />}
+                    {signingIn || !authConfigReady ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#306692]" />
+                    ) : (
+                      <GoogleGIcon />
+                    )}
                     <span>
-                      {signingIn
+                      {!authConfigReady
+                        ? t('Preparando acceso...', 'Preparing sign-in...')
+                        : signingIn
                         ? t('Conectando con Google...', 'Connecting with Google...')
                         : 'Sign in with Google'}
                     </span>

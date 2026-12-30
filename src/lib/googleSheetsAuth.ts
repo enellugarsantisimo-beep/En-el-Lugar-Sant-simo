@@ -68,26 +68,63 @@ let cachedUser: SheetsAdminUser | null = null;
 let resolvedGisClientId: string = ENV_GIS_CLIENT_ID.endsWith('.apps.googleusercontent.com')
   ? ENV_GIS_CLIENT_ID
   : '';
-let configLoaded = false;
+let configLoaded = Boolean(resolvedGisClientId);
+let inFlightConfigPromise: Promise<string> | null = null;
 
-export const preloadGoogleAuthConfig = async (): Promise<void> => {
-  if (configLoaded) return;
-  configLoaded = true;
-  if (resolvedGisClientId) return;
+async function fetchConfigFromUrl(url: string): Promise<string | null> {
   try {
-    const res = await fetch(`${API_BASE}/api/store/google-auth-config`, { cache: 'no-store' });
-    if (!res.ok) return;
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) return null;
     const data = (await res.json()) as { oauthClientId?: string };
-    const id = typeof data?.oauthClientId === 'string' ? data.oauthClientId.trim() : '';
-    if (id.endsWith('.apps.googleusercontent.com')) {
-      resolvedGisClientId = id;
-    }
+    if (typeof data !== 'object' || data === null) return null;
+    const id = typeof data.oauthClientId === 'string' ? data.oauthClientId.trim() : '';
+    return id.endsWith('.apps.googleusercontent.com') ? id : '';
   } catch {
-    // Silent fallback to Firebase Auth preview mode
+    return null;
   }
+}
+
+export const preloadGoogleAuthConfig = async (options?: { force?: boolean }): Promise<string> => {
+  if (options?.force) {
+    configLoaded = false;
+    inFlightConfigPromise = null;
+  }
+  if (resolvedGisClientId && !options?.force) return resolvedGisClientId;
+  if (configLoaded && !options?.force) return resolvedGisClientId;
+  if (inFlightConfigPromise) return inFlightConfigPromise;
+
+  inFlightConfigPromise = (async () => {
+    try {
+      const primaryUrl = `${API_BASE}/api/store/google-auth-config`;
+      let fetched = await fetchConfigFromUrl(primaryUrl);
+      if (fetched === null && API_BASE) {
+        fetched = await fetchConfigFromUrl('/api/store/google-auth-config');
+      }
+      if (fetched !== null) {
+        resolvedGisClientId = fetched;
+        configLoaded = true;
+      }
+    } finally {
+      inFlightConfigPromise = null;
+    }
+    return resolvedGisClientId;
+  })();
+
+  return inFlightConfigPromise;
 };
 
 export const isUsingDirectGisAuth = (): boolean => Boolean(resolvedGisClientId);
+
+export const waitForGisScript = async (timeoutMs = 3500): Promise<boolean> => {
+  if (typeof window === 'undefined') return false;
+  if (window.google?.accounts?.oauth2) return true;
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    await new Promise((r) => setTimeout(r, 120));
+    if (window.google?.accounts?.oauth2) return true;
+  }
+  return Boolean(window.google?.accounts?.oauth2);
+};
 
 export class GoogleSheetsAuthError extends Error {
   code: string;
