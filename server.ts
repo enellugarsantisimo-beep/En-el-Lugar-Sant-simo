@@ -2215,8 +2215,17 @@ async function startServer() {
   ]);
   const ALLOWED_STOCK_STATUSES = new Set(['PRODUCTO_DISPONIBLE', 'AGOTADO', 'EN_ENVIO']);
 
+  function extractGoogleBearerToken(req: express.Request): string {
+    const header = (req.get('authorization') || '').trim();
+    if (!header.toLowerCase().startsWith('bearer ')) return '';
+    const token = header.slice(7).trim();
+    return token.length >= 20 && token.length <= 4096 && /^[A-Za-z0-9._\-~+/=]+$/.test(token)
+      ? token
+      : '';
+  }
+
   async function verifyStoreAdminGoogleToken(req: express.Request): Promise<{ ok: true; email: string } | { ok: false; status: number; error: string }> {
-    const token = extractBearerToken(req);
+    const token = extractGoogleBearerToken(req);
     if (!token) {
       return { ok: false, status: 401, error: 'Inicia sesión con tu cuenta de Google administradora.' };
     }
