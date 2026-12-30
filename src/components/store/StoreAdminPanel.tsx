@@ -18,7 +18,6 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import type {
   FulfillmentStatus,
   StoreInventoryItem,
@@ -27,7 +26,9 @@ import type {
 } from '../../types';
 import {
   GoogleSheetsAuthError,
+  type SheetsAdminUser,
   initGoogleSheetsAuth,
+  preloadGoogleAuthConfig,
   signInWithGoogleForSheets,
   signOutGoogleSheets,
 } from '../../lib/googleSheetsAuth';
@@ -129,10 +130,11 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   const { t } = useLanguage();
   const { allProducts, customProductIds } = useCart();
 
-  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [googleUser, setGoogleUser] = useState<SheetsAdminUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState(false);
 
   const isInIframe = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -176,6 +178,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   const customIdSet = useMemo(() => new Set(customProductIds), [customProductIds]);
 
   useEffect(() => {
+    if (!isOpen) return;
+    void preloadGoogleAuthConfig();
     const unsub = initGoogleSheetsAuth(
       (user, token) => {
         setGoogleUser(user);
@@ -190,7 +194,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
       }
     );
     return () => unsub();
-  }, []);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -324,15 +328,18 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
     setSigningIn(true);
     setFeedback(null);
     setPopupBlocked(false);
+    setUnauthorizedDomain(false);
     try {
       const { user, accessToken: token } = await signInWithGoogleForSheets();
       setGoogleUser(user);
       setAccessToken(token);
       setPopupBlocked(false);
+      setUnauthorizedDomain(false);
       await loadFromGoogleSheets(token);
     } catch (err) {
-      if (err instanceof GoogleSheetsAuthError && err.code === 'auth/popup-blocked') {
-        setPopupBlocked(true);
+      if (err instanceof GoogleSheetsAuthError) {
+        if (err.code === 'auth/popup-blocked') setPopupBlocked(true);
+        if (err.code === 'auth/unauthorized-domain') setUnauthorizedDomain(true);
       }
       const msg =
         err instanceof Error
@@ -863,7 +870,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
               {feedback && (
                 <div
                   className={`p-3.5 rounded-xl border text-xs flex flex-col gap-2.5 text-left ${
-                    popupBlocked
+                    popupBlocked || unauthorizedDomain
                       ? 'bg-amber-50 border-amber-200 text-amber-950'
                       : 'bg-rose-50 border-rose-200 text-rose-800'
                   }`}
@@ -871,7 +878,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                   <div className="flex items-start gap-2">
                     <AlertCircle
                       className={`w-4 h-4 shrink-0 mt-0.5 ${
-                        popupBlocked ? 'text-amber-600' : 'text-rose-600'
+                        popupBlocked || unauthorizedDomain ? 'text-amber-600' : 'text-rose-600'
                       }`}
                     />
                     <span className="leading-relaxed">{feedback.text}</span>
@@ -892,6 +899,30 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                           )}
                         </li>
                       </ul>
+                    </div>
+                  )}
+                  {unauthorizedDomain && (
+                    <div className="pl-6 space-y-1.5 text-[11px] text-amber-900">
+                      <ol className="list-decimal pl-4 space-y-1">
+                        <li>
+                          {t(
+                            'Crea un ID de cliente OAuth web en Google Cloud Console (gratis) con la API de Google Sheets habilitada.',
+                            'Create a free Web OAuth Client ID in Google Cloud Console with the Google Sheets API enabled.'
+                          )}
+                        </li>
+                        <li>
+                          {t(
+                            `En "Orígenes autorizados de JavaScript" agrega: ${typeof window !== 'undefined' ? window.location.origin : 'https://nuevapagweb.enellugarsantisimo.com'}`,
+                            `Under "Authorized JavaScript origins" add: ${typeof window !== 'undefined' ? window.location.origin : 'https://nuevapagweb.enellugarsantisimo.com'}`
+                          )}
+                        </li>
+                        <li>
+                          {t(
+                            'Copia el ID (*.apps.googleusercontent.com) en la variable GOOGLE_OAUTH_CLIENT_ID en Hostinger y reinicia la app.',
+                            'Paste the Client ID (*.apps.googleusercontent.com) into GOOGLE_OAUTH_CLIENT_ID in Hostinger and restart.'
+                          )}
+                        </li>
+                      </ol>
                     </div>
                   )}
                 </div>

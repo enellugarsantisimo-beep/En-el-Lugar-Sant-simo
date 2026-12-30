@@ -2257,6 +2257,19 @@ async function startServer() {
     }
   }
 
+  // Public config for custom-domain Google Sheets OAuth (Client ID is public, never a secret)
+  app.get('/api/store/google-auth-config', (_req, res) => {
+    const oauthClientId = (
+      process.env.GOOGLE_OAUTH_CLIENT_ID ||
+      process.env.VITE_GOOGLE_OAUTH_CLIENT_ID ||
+      ''
+    ).trim();
+    return res.json({
+      oauthClientId: oauthClientId.endsWith('.apps.googleusercontent.com') ? oauthClientId : '',
+      spreadsheetId: STORE_SPREADSHEET_ID,
+    });
+  });
+
   // Public real-time inventory endpoint for storefront & cart limits
   app.get('/api/store/inventory', async (_req, res) => {
     try {
