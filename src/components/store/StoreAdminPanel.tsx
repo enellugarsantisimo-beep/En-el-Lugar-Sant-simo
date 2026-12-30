@@ -99,6 +99,7 @@ const SHEET_COLUMNS_PREVIEW = [
   'Valor Stock (COP)',
   'Ingresos Estimados (COP)',
   'Última Actualización',
+  'Descripción',
 ];
 
 const GoogleGIcon: React.FC = () => (
@@ -136,6 +137,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   const [authConfigReady, setAuthConfigReady] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [unauthorizedDomain, setUnauthorizedDomain] = useState(false);
+  const [protectedSalesCount, setProtectedSalesCount] = useState(0);
 
   const isInIframe = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -258,6 +260,9 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         throw new Error('GOOGLE_AUTH_EXPIRED');
       }
       const data = await res.json().catch(() => ({}));
+      if (res.status === 403) {
+        throw new Error(`GOOGLE_ADMIN_DENIED:${data?.error || 'Solo la cuenta administradora autorizada puede acceder a Administrar stock.'}`);
+      }
       if (!res.ok) {
         throw new Error(data?.error || 'No se pudo sincronizar el inventario con la tienda.');
       }
@@ -275,6 +280,9 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
       throw new Error('GOOGLE_AUTH_EXPIRED');
     }
     const data = await res.json().catch(() => ({}));
+    if (res.status === 403) {
+      throw new Error(`GOOGLE_ADMIN_DENIED:${data?.error || 'Solo la cuenta administradora autorizada puede acceder a Administrar stock.'}`);
+    }
     if (!res.ok) {
       throw new Error(data?.error || 'No se pudieron cargar los pedidos.');
     }
@@ -299,7 +307,27 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
     async (token: string) => {
       setBusy(true);
       setFeedback(null);
+      setProtectedSalesCount(0);
       try {
+        // Verify admin orders access first so non-admin Google accounts cannot even read/sync
+        await loadOrdersFromBackend(token);
+
+        // Fetch current backend inventory so real web sales are NEVER overwritten by stale Sheet rows
+        const dbInventoryById = new Map<string, StoreInventoryItem>();
+        try {
+          const invRes = await fetch(`${API_BASE}/api/store/inventory`, { cache: 'no-store' });
+          if (invRes.ok) {
+            const invData = (await invRes.json()) as { items?: StoreInventoryItem[] };
+            if (Array.isArray(invData.items)) {
+              for (const dbItem of invData.items) {
+                dbInventoryById.set(dbItem.productId, dbItem);
+              }
+            }
+          }
+        } catch {
+          // Proceed with Sheet values if backend inventory fetch fails
+        }
+
         const result = await readInventoryFromSheet(token, DEFAULT_STOCK_SPREADSHEET_ID);
         setSheetTitle(result.tabTitle);
         setNeedsInit(result.needsInit);
@@ -314,24 +342,74 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
             ),
           });
         } else {
-          setInventoryRows(result.items);
-          if (result.items.length > 0) {
-            await syncInventoryToBackend(token, result.items);
-          }
-          setFeedback({
-            type: 'success',
-            text: t(
-              `Leído desde Google Sheets y sincronizado con la Tienda (${result.items.length} productos).`,
-              `Loaded from Google Sheets and synced to the Store (${result.items.length} products).`
-            ),
+          const catalogById = new Map(allProducts.map((p) => [p.id, p]));
+          let protectedCount = 0;
+          const mergedItems: StoreInventoryItem[] = result.items.map((sheetItem) => {
+            const dbItem = dbInventoryById.get(sheetItem.productId);
+            const catItem = catalogById.get(sheetItem.productId);
+            const dbSold = dbItem ? dbItem.stockSold : 0;
+            const mergedSold = Math.max(sheetItem.stockSold, dbSold);
+            if (dbSold > sheetItem.stockSold) {
+              protectedCount += 1;
+            }
+            const mergedAvail = Math.max(0, sheetItem.stockInitial - mergedSold);
+            const mergedStatus: StoreStockStatus =
+              mergedAvail <= 0
+                ? 'AGOTADO'
+                : sheetItem.productStatus === 'EN_ENVIO'
+                ? 'EN_ENVIO'
+                : 'PRODUCTO_DISPONIBLE';
+            const mergedDescription =
+              sheetItem.description?.trim() ||
+              dbItem?.description?.trim() ||
+              catItem?.descriptionEs ||
+              '';
+            return {
+              ...sheetItem,
+              description: mergedDescription,
+              stockSold: mergedSold,
+              stockAvailable: mergedAvail,
+              productStatus: mergedStatus,
+            };
           });
-        }
 
-        await loadOrdersFromBackend(token);
+          setInventoryRows(mergedItems);
+          setProtectedSalesCount(protectedCount);
+          if (mergedItems.length > 0) {
+            await syncInventoryToBackend(token, mergedItems);
+          }
+
+          if (protectedCount > 0) {
+            setFeedback({
+              type: 'info',
+              text: t(
+                `Protegimos las ventas reales de la web en ${protectedCount} producto(s) (MySQL tenía más ventas que Google Sheets). Pulsa "Guardar en Google Sheets y sincronizar Tienda" abajo para reflejar esas ventas en tu hoja.`,
+                `Protected real web sales for ${protectedCount} product(s). Click "Save to Google Sheets & sync Store" below to update your Sheet.`
+              ),
+            });
+          } else {
+            setFeedback({
+              type: 'success',
+              text: t(
+                `Leído desde Google Sheets y sincronizado con la Tienda (${mergedItems.length} productos, incluyendo nombres, precios y descripciones).`,
+                `Loaded from Google Sheets and synced to the Store (${mergedItems.length} products, including names, prices, and descriptions).`
+              ),
+            });
+          }
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error leyendo Google Sheets.';
         if (msg === 'GOOGLE_AUTH_EXPIRED') {
           handleAuthExpired();
+        } else if (msg.startsWith('GOOGLE_ADMIN_DENIED:')) {
+          const clean = msg.replace('GOOGLE_ADMIN_DENIED:', '').trim();
+          await signOutGoogleSheets();
+          setGoogleUser(null);
+          setAccessToken(null);
+          setInventoryRows([]);
+          setOrders([]);
+          setOrderEdits({});
+          setFeedback({ type: 'error', text: clean });
         } else {
           setFeedback({ type: 'error', text: msg });
         }
@@ -339,7 +417,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         setBusy(false);
       }
     },
-    [t, syncInventoryToBackend, loadOrdersFromBackend, handleAuthExpired]
+    [t, allProducts, syncInventoryToBackend, loadOrdersFromBackend, handleAuthExpired]
   );
 
   const handleSignIn = async () => {
@@ -390,13 +468,21 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
 
   const updateRowField = (
     productId: string,
-    field: 'stockInitial' | 'stockSold' | 'unitPriceCOP' | 'productStatus',
-    value: number | StoreStockStatus
+    field: 'productName' | 'description' | 'stockInitial' | 'stockSold' | 'unitPriceCOP' | 'productStatus',
+    value: number | string | StoreStockStatus
   ) => {
     setInventoryRows((prev) =>
       prev.map((row) => {
         if (row.productId !== productId) return row;
         const next: StoreInventoryItem = { ...row };
+        if (field === 'productName') {
+          next.productName = String(value).slice(0, 160);
+          return next;
+        }
+        if (field === 'description') {
+          next.description = String(value).slice(0, 1000);
+          return next;
+        }
         if (field === 'stockInitial') next.stockInitial = Math.max(0, Math.round(Number(value) || 0));
         if (field === 'stockSold') next.stockSold = Math.max(0, Math.round(Number(value) || 0));
         if (field === 'unitPriceCOP') next.unitPriceCOP = Math.max(0, Math.round(Number(value) || 0));
@@ -492,11 +578,12 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         try {
           await writeInventoryToSheet(accessToken, inventoryRows, DEFAULT_STOCK_SPREADSHEET_ID);
           await syncInventoryToBackend(accessToken, inventoryRows);
+          setProtectedSalesCount(0);
           setFeedback({
             type: 'success',
             text: t(
-              'Inventario guardado en Google Sheets (con fórmulas recalculadas) y sincronizado con la Tienda.',
-              'Inventory saved to Google Sheets (with formulas) and synced to the Store.'
+              'Inventario guardado en Google Sheets (nombres, precios, descripciones y fórmulas recalculadas) y sincronizado con la Tienda.',
+              'Inventory saved to Google Sheets (names, prices, descriptions, and formulas) and synced to the Store.'
             ),
           });
         } catch (err) {
@@ -1159,11 +1246,33 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                     </div>
                   ) : (
                     <>
+                      {protectedSalesCount > 0 && (
+                        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+                          <div className="flex items-start gap-2">
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                            <span>
+                              {t(
+                                `Hay ventas reales nuevas en la página web (${protectedSalesCount} producto(s)). Se conservaron automáticamente para que no se pierdan.`,
+                                `New real web sales detected for ${protectedSalesCount} product(s). Preserved automatically.`
+                              )}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={requestSaveInventory}
+                            disabled={busy}
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-60"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{t('Actualizar ventas en Sheets', 'Push sales to Sheets')}</span>
+                          </button>
+                        </div>
+                      )}
                       <div className="overflow-x-auto rounded-xl border border-slate-200">
                         <table className="w-full text-xs text-left">
                           <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
                             <tr>
-                              <th className="px-3.5 py-3">{t('Producto', 'Product')}</th>
+                              <th className="px-3.5 py-3">{t('Producto y Descripción', 'Product & Description')}</th>
                               <th className="px-3 py-3 text-right">{t('Precio (COP)', 'Price (COP)')}</th>
                               <th className="px-3 py-3 text-right">{t('Stock Inicial', 'Initial')}</th>
                               <th className="px-3 py-3 text-right">{t('Vendidos', 'Sold')}</th>
@@ -1182,9 +1291,27 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                               const isCustom = customIdSet.has(row.productId);
                               return (
                                 <tr key={row.productId} className="hover:bg-slate-50/70">
-                                  <td className="px-3.5 py-3">
-                                    <p className="font-semibold text-slate-900">{row.productName}</p>
-                                    <p className="text-[11px] text-slate-500">
+                                  <td className="px-3.5 py-2.5 min-w-[230px] space-y-1.5">
+                                    <input
+                                      type="text"
+                                      value={row.productName}
+                                      onChange={(e) =>
+                                        updateRowField(row.productId, 'productName', e.target.value)
+                                      }
+                                      aria-label={t('Nombre del producto', 'Product name')}
+                                      className="w-full px-2 py-1 text-xs font-semibold text-slate-900 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                                    />
+                                    <textarea
+                                      rows={2}
+                                      value={row.description || ''}
+                                      onChange={(e) =>
+                                        updateRowField(row.productId, 'description', e.target.value)
+                                      }
+                                      placeholder={t('Descripción visible en la Tienda y Sheets...', 'Description shown in Store and Sheets...')}
+                                      aria-label={t('Descripción del producto', 'Product description')}
+                                      className="w-full px-2 py-1 text-[11px] text-slate-600 border border-slate-200 rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                                    />
+                                    <p className="text-[10px] text-slate-400">
                                       {row.category}
                                       {isCustom ? ` · ${t('Agregado por admin', 'Admin-added')}` : ''}
                                     </p>

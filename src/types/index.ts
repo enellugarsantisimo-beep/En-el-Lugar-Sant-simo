@@ -36,6 +36,7 @@ export interface StoreInventoryItem {
   productName: string;
   category: string;
   variantLabel: string;
+  description?: string;
   stockInitial: number;
   stockSold: number;
   stockAvailable: number;

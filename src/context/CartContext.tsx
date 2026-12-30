@@ -29,11 +29,13 @@ interface CartContextValue {
     variant: StoreProductVariant,
     quantity?: number,
     options?: { openCart?: boolean }
-  ) => void;
+  ) => { ok: boolean; message?: string; maxAllowed: number };
   removeItem: (key: string) => void;
-  updateQuantity: (key: string, quantity: number) => void;
+  updateQuantity: (key: string, quantity: number) => { ok: boolean; message?: string; maxAllowed: number };
   clearCart: () => void;
   recentlyAddedLabel: string | null;
+  stockLimitNotice: { productId: string; message: string } | null;
+  clearStockLimitNotice: () => void;
   inventoryMap: Record<string, StoreInventoryItem>;
   inventoryLoaded: boolean;
   customProductIds: string[];
@@ -87,6 +89,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [recentlyAddedLabel, setRecentlyAddedLabel] = useState<string | null>(null);
+  const [stockLimitNotice, setStockLimitNotice] = useState<{ productId: string; message: string } | null>(null);
   const [inventoryMap, setInventoryMap] = useState<Record<string, StoreInventoryItem>>({});
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
   const [customProducts, setCustomProducts] = useState<StoreProduct[]>([]);
@@ -208,8 +211,23 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [refreshCatalog]);
 
   const allProducts = useMemo(
-    () => [...STORE_PRODUCTS, ...customProducts],
-    [customProducts]
+    () =>
+      [...STORE_PRODUCTS, ...customProducts].map((p) => {
+        const inv = inventoryMap[p.id];
+        if (!inv) return p;
+        const nextName = inv.productName?.trim() || p.nameEs;
+        const nextPrice = inv.unitPriceCOP >= 1500 ? inv.unitPriceCOP : p.priceCOP;
+        const nextDesc = inv.description?.trim() || p.descriptionEs;
+        return {
+          ...p,
+          nameEs: nextName,
+          nameEn: inv.productName?.trim() || p.nameEn,
+          priceCOP: nextPrice,
+          descriptionEs: nextDesc,
+          descriptionEn: inv.description?.trim() || p.descriptionEn,
+        };
+      }),
+    [customProducts, inventoryMap]
   );
 
   const customProductIds = useMemo(
@@ -254,36 +272,76 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.clearTimeout(timer);
   }, [recentlyAddedLabel]);
 
+  useEffect(() => {
+    if (!stockLimitNotice) return;
+    const timer = window.setTimeout(() => setStockLimitNotice(null), 3800);
+    return () => window.clearTimeout(timer);
+  }, [stockLimitNotice]);
+
+  const clearStockLimitNotice = useCallback(() => {
+    setStockLimitNotice(null);
+  }, []);
+
   const addItem = useCallback(
     (
       product: StoreProduct,
       variant: StoreProductVariant,
       quantity = 1,
       options?: { openCart?: boolean }
-    ) => {
+    ): { ok: boolean; message?: string; maxAllowed: number } => {
       const stock = inventoryMap[product.id];
       const maxAllowed = stock ? Math.max(0, stock.stockAvailable) : 50;
-      if (maxAllowed <= 0) return;
+      const productLabel = product.nameEs;
+      if (maxAllowed <= 0) {
+        const msg = `«${productLabel}» está agotado por el momento.`;
+        setStockLimitNotice({ productId: product.id, message: msg });
+        return { ok: false, message: msg, maxAllowed: 0 };
+      }
 
-      const safeQty = Math.max(1, Math.min(maxAllowed, Math.floor(quantity)));
+      const currentProductQty = items
+        .filter((it) => it.productId === product.id)
+        .reduce((sum, it) => sum + it.quantity, 0);
+      const remainingForProduct = Math.max(0, maxAllowed - currentProductQty);
+
+      if (remainingForProduct <= 0) {
+        const msg =
+          maxAllowed === 1
+            ? `No hay más de 1 unidad disponible de «${productLabel}» (ya está en tu carrito).`
+            : `No hay más de ${maxAllowed} unidades disponibles de «${productLabel}» (ya las tienes en tu carrito).`;
+        setStockLimitNotice({ productId: product.id, message: msg });
+        return { ok: false, message: msg, maxAllowed };
+      }
+
+      const requested = Math.max(1, Math.floor(quantity));
+      const addable = Math.min(requested, remainingForProduct);
+      const wasClamped = requested > remainingForProduct;
+      const limitMsg = wasClamped
+        ? maxAllowed === 1
+          ? `Solo hay 1 unidad disponible de «${productLabel}».`
+          : `Solo hay ${maxAllowed} unidades disponibles de «${productLabel}» (${currentProductQty > 0 ? `ya tienes ${currentProductQty} en tu carrito` : 'ajustado al límite disponible'}).`
+        : undefined;
+
       const key = `${product.id}::${variant.id}`;
       const basePrice = stock && stock.unitPriceCOP >= 1500 ? stock.unitPriceCOP : product.priceCOP;
       const unitPriceCOP = basePrice + (variant.priceDeltaCOP ?? 0);
 
       setItems((prev) => {
-        const currentProductQty = prev
+        const prevTotal = prev
           .filter((it) => it.productId === product.id)
           .reduce((sum, it) => sum + it.quantity, 0);
-        const remainingForProduct = Math.max(0, maxAllowed - currentProductQty);
-        if (remainingForProduct <= 0) return prev;
-        const addable = Math.min(safeQty, remainingForProduct);
+        const rem = Math.max(0, maxAllowed - prevTotal);
+        if (rem <= 0) return prev;
+        const safeAdd = Math.min(addable, rem);
 
         const idx = prev.findIndex((it) => it.key === key);
         if (idx >= 0) {
           const next = [...prev];
           next[idx] = {
             ...next[idx],
-            quantity: Math.min(maxAllowed, next[idx].quantity + addable),
+            nameEs: product.nameEs,
+            nameEn: product.nameEn,
+            unitPriceCOP,
+            quantity: Math.min(maxAllowed, next[idx].quantity + safeAdd),
           };
           return next;
         }
@@ -298,7 +356,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
             nameEs: product.nameEs,
             nameEn: product.nameEn,
             unitPriceCOP,
-            quantity: addable,
+            quantity: safeAdd,
             image: product.image,
             imageFit: product.imageFit,
             imageBackdropClass: product.imageBackdropClass,
@@ -306,12 +364,18 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ];
       });
 
+      if (limitMsg) {
+        setStockLimitNotice({ productId: product.id, message: limitMsg });
+      } else {
+        setStockLimitNotice(null);
+      }
       setRecentlyAddedLabel(product.nameEs);
       if (options?.openCart) {
         setIsDrawerOpen(true);
       }
+      return { ok: true, message: limitMsg, maxAllowed };
     },
-    [inventoryMap]
+    [inventoryMap, items]
   );
 
   const removeItem = useCallback((key: string) => {
@@ -319,30 +383,48 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const updateQuantity = useCallback(
-    (key: string, quantity: number) => {
+    (key: string, quantity: number): { ok: boolean; message?: string; maxAllowed: number } => {
       const safeQty = Math.floor(quantity);
+      const target = items.find((it) => it.key === key);
       if (safeQty <= 0) {
         setItems((prev) => prev.filter((it) => it.key !== key));
-        return;
+        return { ok: true, maxAllowed: 0 };
       }
-      setItems((prev) => {
-        const target = prev.find((it) => it.key === key);
-        if (!target) return prev;
-        const stock = inventoryMap[target.productId];
-        const maxProductQty = stock ? Math.max(0, stock.stockAvailable) : 50;
-        const otherVariantsQty = prev
-          .filter((it) => it.productId === target.productId && it.key !== key)
-          .reduce((sum, it) => sum + it.quantity, 0);
-        const maxForLine = Math.max(0, maxProductQty - otherVariantsQty);
-        if (maxForLine <= 0) {
-          return prev.filter((it) => it.key !== key);
-        }
-        return prev.map((it) =>
-          it.key === key ? { ...it, quantity: Math.min(maxForLine, safeQty) } : it
+      if (!target) return { ok: false, maxAllowed: 0 };
+
+      const stock = inventoryMap[target.productId];
+      const maxProductQty = stock ? Math.max(0, stock.stockAvailable) : 50;
+      const otherVariantsQty = items
+        .filter((it) => it.productId === target.productId && it.key !== key)
+        .reduce((sum, it) => sum + it.quantity, 0);
+      const maxForLine = Math.max(0, maxProductQty - otherVariantsQty);
+
+      if (maxForLine <= 0) {
+        const msg = `«${target.nameEs}» está agotado por el momento.`;
+        setStockLimitNotice({ productId: target.productId, message: msg });
+        setItems((prev) => prev.filter((it) => it.key !== key));
+        return { ok: false, message: msg, maxAllowed: 0 };
+      }
+
+      if (safeQty > maxForLine) {
+        const msg =
+          maxProductQty === 1
+            ? `No hay más de 1 unidad disponible de «${target.nameEs}».`
+            : `No hay más de ${maxProductQty} unidades disponibles de «${target.nameEs}».`;
+        setStockLimitNotice({ productId: target.productId, message: msg });
+        setItems((prev) =>
+          prev.map((it) => (it.key === key ? { ...it, quantity: maxForLine } : it))
         );
-      });
+        return { ok: false, message: msg, maxAllowed: maxForLine };
+      }
+
+      setStockLimitNotice(null);
+      setItems((prev) =>
+        prev.map((it) => (it.key === key ? { ...it, quantity: safeQty } : it))
+      );
+      return { ok: true, maxAllowed: maxForLine };
     },
-    [inventoryMap]
+    [inventoryMap, items]
   );
 
   const clearCart = useCallback(() => {
@@ -388,6 +470,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updateQuantity,
       clearCart,
       recentlyAddedLabel,
+      stockLimitNotice,
+      clearStockLimitNotice,
       inventoryMap,
       inventoryLoaded,
       customProductIds,
@@ -412,6 +496,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updateQuantity,
       clearCart,
       recentlyAddedLabel,
+      stockLimitNotice,
+      clearStockLimitNotice,
       inventoryMap,
       inventoryLoaded,
       customProductIds,

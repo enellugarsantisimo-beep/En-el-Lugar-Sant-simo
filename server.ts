@@ -860,6 +860,7 @@ async function getReadyDbPool(): Promise<Pool | null> {
           product_name VARCHAR(160) NOT NULL,
           category VARCHAR(80) NOT NULL DEFAULT '',
           variant_label VARCHAR(160) NOT NULL DEFAULT '',
+          product_description TEXT NULL,
           stock_initial INT UNSIGNED NOT NULL DEFAULT 0,
           stock_sold INT UNSIGNED NOT NULL DEFAULT 0,
           stock_available INT UNSIGNED NOT NULL DEFAULT 0,
@@ -868,6 +869,14 @@ async function getReadyDbPool(): Promise<Pool | null> {
           updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
+      // Idempotent migration for existing Hostinger tables lacking product_description
+      const [invDescCol] = await dbPool!.query<RowDataPacket[]>(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'store_inventory' AND COLUMN_NAME = 'product_description'`
+      );
+      if (!Array.isArray(invDescCol) || invDescCol.length === 0) {
+        await dbPool!.query(`ALTER TABLE store_inventory ADD COLUMN product_description TEXT NULL AFTER variant_label`);
+      }
       // Custom products added by admin directly from the Store panel
       await dbPool!.query(`
         CREATE TABLE IF NOT EXISTS store_custom_products (
@@ -1033,6 +1042,24 @@ function extractBearerToken(req: express.Request): string {
   return /^[a-f0-9]{64}$/.test(token) ? token : '';
 }
 
+function getStoreAdminEmailAllowlist(): string[] {
+  const raw = (process.env.STORE_ADMIN_EMAILS || '').trim();
+  if (raw) {
+    const parsed = raw
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    if (parsed.length > 0) return parsed;
+  }
+  return ['enellugarsantisimo@gmail.com'];
+}
+
+function isEmailStoreAdmin(email: string | null | undefined): boolean {
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized) return false;
+  return getStoreAdminEmailAllowlist().includes(normalized);
+}
+
 function serializeDonorUser(row: DonorUserRow) {
   return {
     id: Number(row.id),
@@ -1044,6 +1071,7 @@ function serializeDonorUser(row: DonorUserRow) {
     email: row.email,
     phone: row.phone,
     status: row.status,
+    isStoreAdmin: isEmailStoreAdmin(row.email),
     unlinkedAt: row.unlinked_at,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,
@@ -2150,6 +2178,7 @@ async function startServer() {
     productName: string;
     category: string;
     variantLabel: string;
+    description?: string;
     stockInitial: number;
     stockSold: number;
     stockAvailable: number;
@@ -2242,12 +2271,8 @@ async function startServer() {
         return { ok: false, status: 403, error: 'La cuenta no tiene permiso de acceso a Google Sheets.' };
       }
       const email = String(info.email || '').trim().toLowerCase();
-      const allowlistRaw = (process.env.STORE_ADMIN_EMAILS || '').trim();
-      if (allowlistRaw) {
-        const allowlist = allowlistRaw.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
-        if (allowlist.length > 0 && !allowlist.includes(email)) {
-          return { ok: false, status: 403, error: 'Esta cuenta de Google no está autorizada para administrar la Tienda.' };
-        }
+      if (!isEmailStoreAdmin(email)) {
+        return { ok: false, status: 403, error: 'Solo la cuenta administradora autorizada puede acceder a Administrar stock.' };
       }
       // Verify the bearer token genuinely has access to the church's spreadsheet
       const sheetCheck = await fetch(
@@ -2286,7 +2311,7 @@ async function startServer() {
         const pool = await getReadyDbPool();
         if (pool) {
           const [rows] = await pool.execute<RowDataPacket[]>(
-            `SELECT product_id, product_name, category, variant_label,
+            `SELECT product_id, product_name, category, variant_label, product_description,
                     stock_initial, stock_sold, stock_available, unit_price_cop,
                     product_status, updated_at
              FROM store_inventory
@@ -2300,6 +2325,7 @@ async function startServer() {
               productName: String(r.product_name),
               category: String(r.category || ''),
               variantLabel: String(r.variant_label || ''),
+              description: r.product_description ? String(r.product_description) : '',
               stockInitial: Number(r.stock_initial || 0),
               stockSold: Number(r.stock_sold || 0),
               stockAvailable: Number(r.stock_available || 0),
@@ -2342,6 +2368,7 @@ async function startServer() {
       const productName = typeof obj.productName === 'string' ? obj.productName.trim().slice(0, 160) : productId;
       const category = typeof obj.category === 'string' ? obj.category.trim().slice(0, 80) : '';
       const variantLabel = typeof obj.variantLabel === 'string' ? obj.variantLabel.trim().slice(0, 160) : '';
+      const description = typeof obj.description === 'string' ? obj.description.trim().slice(0, 1000) : '';
       const stockInitial = Math.max(0, Math.min(100000, Math.round(Number(obj.stockInitial) || 0)));
       const stockSold = Math.max(0, Math.min(100000, Math.round(Number(obj.stockSold) || 0)));
       const stockAvailable = Math.max(0, stockInitial - stockSold);
@@ -2359,6 +2386,7 @@ async function startServer() {
         productName,
         category,
         variantLabel,
+        description,
         stockInitial,
         stockSold,
         stockAvailable,
@@ -2375,6 +2403,15 @@ async function startServer() {
     memoryStoreInventory.clear();
     for (const item of sanitized) {
       memoryStoreInventory.set(item.productId, item);
+      const custom = memoryCustomProducts.get(item.productId);
+      if (custom) {
+        if (item.productName) {
+          custom.nameEs = item.productName;
+          custom.nameEn = item.productName;
+        }
+        if (item.unitPriceCOP >= 1500) custom.priceCOP = item.unitPriceCOP;
+        if (item.description) custom.descriptionEs = item.description;
+      }
     }
 
     if (getDbConfig()) {
@@ -2384,12 +2421,13 @@ async function startServer() {
           for (const item of sanitized) {
             await pool.execute(
               `INSERT INTO store_inventory
-                (product_id, product_name, category, variant_label, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (product_id, product_name, category, variant_label, product_description, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON DUPLICATE KEY UPDATE
                  product_name = VALUES(product_name),
                  category = VALUES(category),
                  variant_label = VALUES(variant_label),
+                 product_description = IF(VALUES(product_description) <> '', VALUES(product_description), product_description),
                  stock_initial = VALUES(stock_initial),
                  stock_sold = VALUES(stock_sold),
                  stock_available = VALUES(stock_available),
@@ -2400,6 +2438,7 @@ async function startServer() {
                 item.productName,
                 item.category,
                 item.variantLabel,
+                item.description || '',
                 item.stockInitial,
                 item.stockSold,
                 item.stockAvailable,
@@ -2407,6 +2446,22 @@ async function startServer() {
                 item.productStatus,
               ]
             );
+            // Keep custom products table synchronized when admin edits name, price, or description
+            if (item.description) {
+              await pool.execute(
+                `UPDATE store_custom_products
+                 SET name_es = ?, name_en = ?, price_cop = IF(? >= 1500, ?, price_cop), description_es = ?
+                 WHERE product_id = ?`,
+                [item.productName, item.productName, item.unitPriceCOP, item.unitPriceCOP, item.description, item.productId]
+              );
+            } else {
+              await pool.execute(
+                `UPDATE store_custom_products
+                 SET name_es = ?, name_en = ?, price_cop = IF(? >= 1500, ?, price_cop)
+                 WHERE product_id = ?`,
+                [item.productName, item.productName, item.unitPriceCOP, item.unitPriceCOP, item.productId]
+              );
+            }
           }
           return res.json({ synced: true, persistedToDb: true, count: sanitized.length, items: sanitized });
         }
@@ -2543,6 +2598,7 @@ async function startServer() {
       productName: nameEs,
       category: categoryLabelEs,
       variantLabel,
+      description: descriptionEs,
       stockInitial,
       stockSold: 0,
       stockAvailable: stockInitial,
@@ -2577,17 +2633,18 @@ async function startServer() {
           );
           await pool.execute(
             `INSERT INTO store_inventory
-              (product_id, product_name, category, variant_label, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
-             VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+              (product_id, product_name, category, variant_label, product_description, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
              ON DUPLICATE KEY UPDATE
                product_name = VALUES(product_name),
                category = VALUES(category),
                variant_label = VALUES(variant_label),
+               product_description = VALUES(product_description),
                stock_initial = VALUES(stock_initial),
                stock_available = VALUES(stock_available),
                unit_price_cop = VALUES(unit_price_cop),
                product_status = VALUES(product_status)`,
-            [productId, nameEs, categoryLabelEs, variantLabel, stockInitial, stockInitial, priceCOP, productStatus]
+            [productId, nameEs, categoryLabelEs, variantLabel, descriptionEs, stockInitial, stockInitial, priceCOP, productStatus]
           );
           return res.status(201).json({
             created: true,

@@ -131,9 +131,9 @@ export async function initializeStoreSpreadsheet(
     const nowLabel = new Date().toISOString().slice(0, 16).replace('T', ' ');
     return [
       p.id,
-      p.nameEs,
-      p.categoryLabelEs,
-      p.variants.map((v) => v.labelEs).join(' / '),
+      saved?.productName || p.nameEs,
+      saved?.category || p.categoryLabelEs,
+      saved?.variantLabel || p.variants.map((v) => v.labelEs).join(' / '),
       unitPrice,
       stockInitial,
       stockSold,
@@ -142,6 +142,7 @@ export async function initializeStoreSpreadsheet(
       `=H${rowNum}*E${rowNum}`,
       `=G${rowNum}*E${rowNum}`,
       nowLabel,
+      saved?.description || p.descriptionEs || '',
     ];
   });
 
@@ -160,6 +161,7 @@ export async function initializeStoreSpreadsheet(
       'Valor Stock (COP)',
       'Ingresos Estimados (COP)',
       'Última Actualización',
+      'Descripción',
     ],
     ...inventoryRows,
     [
@@ -175,6 +177,7 @@ export async function initializeStoreSpreadsheet(
       `=SUM(J2:J${lastInvRow})`,
       `=SUM(K2:K${lastInvRow})`,
       new Date().toISOString().slice(0, 16).replace('T', ' '),
+      '',
     ],
   ];
 
@@ -236,7 +239,7 @@ export async function initializeStoreSpreadsheet(
       body: JSON.stringify({
         valueInputOption: 'USER_ENTERED',
         data: [
-          { range: `'${INVENTORY_TAB_NAME}'!A1:L${inventoryValues.length}`, values: inventoryValues },
+          { range: `'${INVENTORY_TAB_NAME}'!A1:M${inventoryValues.length}`, values: inventoryValues },
           { range: `'${ORDERS_TAB_NAME}'!A1:Q${ordersValues.length}`, values: ordersValues },
         ],
       }),
@@ -301,7 +304,7 @@ export async function readInventoryFromSheet(
   const res = (await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A2:L200`)}?valueRenderOption=UNFORMATTED_VALUE`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A2:M200`)}?valueRenderOption=UNFORMATTED_VALUE`,
     accessToken
   )) as { values?: unknown[][] };
 
@@ -326,12 +329,14 @@ export async function readInventoryFromSheet(
         ? 'EN_ENVIO'
         : 'PRODUCTO_DISPONIBLE';
     const updatedAt = row[11] ? String(row[11]) : undefined;
+    const description = row[12] !== undefined ? String(row[12]).trim().slice(0, 1000) : '';
 
     items.push({
       productId,
       productName,
       category,
       variantLabel,
+      description,
       stockInitial,
       stockSold,
       stockAvailable,
@@ -367,6 +372,7 @@ export async function writeInventoryToSheet(
       `=H${rowNum}*E${rowNum}`,
       `=G${rowNum}*E${rowNum}`,
       nowLabel,
+      (it.description || '').trim().slice(0, 1000),
     ];
   });
 
@@ -385,6 +391,7 @@ export async function writeInventoryToSheet(
       'Valor Stock (COP)',
       'Ingresos Estimados (COP)',
       'Última Actualización',
+      'Descripción',
     ],
     ...rows,
     [
@@ -400,6 +407,7 @@ export async function writeInventoryToSheet(
       `=SUM(J2:J${lastRow})`,
       `=SUM(K2:K${lastRow})`,
       nowLabel,
+      '',
     ],
   ];
 
@@ -407,7 +415,7 @@ export async function writeInventoryToSheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:L200`)}:clear`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:M200`)}:clear`,
     accessToken,
     { method: 'POST' }
   );
@@ -415,7 +423,7 @@ export async function writeInventoryToSheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:L${values.length}`)}?valueInputOption=USER_ENTERED`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:M${values.length}`)}?valueInputOption=USER_ENTERED`,
     accessToken,
     {
       method: 'PUT',

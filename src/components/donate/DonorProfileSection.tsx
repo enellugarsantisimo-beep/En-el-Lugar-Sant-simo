@@ -41,6 +41,7 @@ export interface DonorUser {
   email: string;
   phone: string;
   status: 'ACTIVE' | 'UNLINKED';
+  isStoreAdmin?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }

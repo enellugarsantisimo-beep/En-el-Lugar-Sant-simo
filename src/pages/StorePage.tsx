@@ -9,6 +9,7 @@ import {
 } from '../data/storeData';
 import { useLanguage } from '../context/LanguageContext';
 import { useCart } from '../context/CartContext';
+import { useAuth } from '../context/AuthContext';
 import { ProductDetailModal } from '../components/store/ProductDetailModal';
 import { StoreAdminPanel } from '../components/store/StoreAdminPanel';
 import {
@@ -32,17 +33,22 @@ interface StorePageProps {
 
 export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
   const { lang, t } = useLanguage();
+  const { user } = useAuth();
   const {
     addItem,
     totalItems,
     openDrawer,
     recentlyAddedLabel,
+    stockLimitNotice,
+    clearStockLimitNotice,
     allProducts,
     getStockItem,
     getMaxQtyForProduct,
     getEffectivePriceCOP,
     refreshCatalog,
   } = useCart();
+
+  const isStoreAdmin = Boolean(user?.isStoreAdmin);
 
   const [heroSlide, setHeroSlide] = useState<0 | 1 | 2>(0);
   const [isHeroHovered, setIsHeroHovered] = useState(false);
@@ -52,6 +58,24 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
   const [addedFeedbackId, setAddedFeedbackId] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [isAdminOpen, setIsAdminOpen] = useState(false);
+
+  // Allow owner admin to open the Google OAuth admin panel directly via /#/tienda?admin=1
+  // (Backend still strictly verifies the Google account email against the admin allowlist)
+  useEffect(() => {
+    try {
+      const hashQueryIdx = window.location.hash.indexOf('?');
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams =
+        hashQueryIdx >= 0
+          ? new URLSearchParams(window.location.hash.slice(hashQueryIdx + 1))
+          : null;
+      if (searchParams.get('admin') === '1' || hashParams?.get('admin') === '1') {
+        setIsAdminOpen(true);
+      }
+    } catch {
+      // Ignore URL parse error
+    }
+  }, []);
 
   useEffect(() => {
     if (isHeroHovered) return;
@@ -78,10 +102,14 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
   const handleQuickAdd = (product: StoreProduct, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     const maxQty = getMaxQtyForProduct(product.id);
-    if (maxQty <= 0) return;
     const defaultVariant = product.variants[0];
     if (!defaultVariant) return;
-    addItem(product, defaultVariant, 1);
+    if (maxQty <= 0) {
+      addItem(product, defaultVariant, 1);
+      return;
+    }
+    const result = addItem(product, defaultVariant, 1);
+    if (!result.ok) return;
     setAddedFeedbackId(product.id);
     window.setTimeout(() => {
       setAddedFeedbackId((curr) => (curr === product.id ? null : curr));
@@ -342,14 +370,16 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsAdminOpen(true)}
-              className="h-10 px-4 bg-white hover:bg-[#f0f6fd] text-[#245075] border border-[#306692]/30 text-xs sm:text-sm font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-[#306692]" />
-              <span>{t('Administrar stock', 'Manage stock')}</span>
-            </button>
+            {isStoreAdmin && (
+              <button
+                type="button"
+                onClick={() => setIsAdminOpen(true)}
+                className="h-10 px-4 bg-white hover:bg-[#f0f6fd] text-[#245075] border border-[#306692]/30 text-xs sm:text-sm font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-[#306692]" />
+                <span>{t('Administrar stock', 'Manage stock')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={openDrawer}
@@ -607,8 +637,28 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
         </div>
       </section>
 
+      {/* Stock-Limit Warning Bar */}
+      {stockLimitNotice && (
+        <div
+          role="alert"
+          className="fixed bottom-5 left-5 z-50 max-w-xs sm:max-w-sm bg-amber-50 border border-amber-300 text-amber-950 px-4 py-3 rounded-lg shadow-xl flex items-start gap-2.5"
+        >
+          <span className="text-xs sm:text-sm font-medium leading-snug flex-1">
+            {stockLimitNotice.message}
+          </span>
+          <button
+            type="button"
+            onClick={clearStockLimitNotice}
+            aria-label={t('Cerrar aviso', 'Close notice')}
+            className="text-amber-800 hover:text-amber-950 p-0.5 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Subtle Added-to-Cart Feedback Bar */}
-      {recentlyAddedLabel && (
+      {recentlyAddedLabel && !stockLimitNotice && (
         <div className="fixed bottom-5 left-5 z-40 max-w-xs sm:max-w-sm bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl flex items-center gap-3">
           <Check className="w-4 h-4 text-emerald-400 shrink-0" />
           <span className="text-xs sm:text-sm truncate">

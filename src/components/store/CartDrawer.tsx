@@ -56,6 +56,7 @@ export const CartDrawer: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<ConfirmedOrder | null>(null);
+  const [rowLimitMessages, setRowLimitMessages] = useState<Record<string, string>>({});
 
   const activeDelivery = useMemo(
     () => DELIVERY_OPTIONS.find((d) => d.id === deliveryMethod) ?? DELIVERY_OPTIONS[0],
@@ -427,7 +428,15 @@ export const CartDrawer: React.FC = () => {
                             <div className="inline-flex items-center border border-slate-200 rounded-md overflow-hidden">
                               <button
                                 type="button"
-                                onClick={() => updateQuantity(item.key, item.quantity - 1)}
+                                onClick={() => {
+                                  setRowLimitMessages((prev) => {
+                                    if (!prev[item.key]) return prev;
+                                    const next = { ...prev };
+                                    delete next[item.key];
+                                    return next;
+                                  });
+                                  updateQuantity(item.key, item.quantity - 1);
+                                }}
                                 aria-label={t('Disminuir cantidad', 'Decrease quantity')}
                                 className="w-8 h-8 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
                               >
@@ -438,10 +447,24 @@ export const CartDrawer: React.FC = () => {
                               </span>
                               <button
                                 type="button"
-                                disabled={item.quantity >= getMaxQtyForProduct(item.productId)}
-                                onClick={() => updateQuantity(item.key, item.quantity + 1)}
+                                onClick={() => {
+                                  const res = updateQuantity(item.key, item.quantity + 1);
+                                  if (res.message) {
+                                    setRowLimitMessages((prev) => ({
+                                      ...prev,
+                                      [item.key]: res.message as string,
+                                    }));
+                                  } else {
+                                    setRowLimitMessages((prev) => {
+                                      if (!prev[item.key]) return prev;
+                                      const next = { ...prev };
+                                      delete next[item.key];
+                                      return next;
+                                    });
+                                  }
+                                }}
                                 aria-label={t('Aumentar cantidad', 'Increase quantity')}
-                                className="w-8 h-8 flex items-center justify-center text-slate-600 hover:bg-slate-100 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                                className="w-8 h-8 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer"
                               >
                                 <Plus className="w-3.5 h-3.5" />
                               </button>
@@ -457,6 +480,14 @@ export const CartDrawer: React.FC = () => {
                             {formatCOP(item.unitPriceCOP * item.quantity)}
                           </span>
                         </div>
+                        {rowLimitMessages[item.key] && (
+                          <p
+                            role="alert"
+                            className="mt-2 px-2.5 py-1.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-medium text-amber-900"
+                          >
+                            {rowLimitMessages[item.key]}
+                          </p>
+                        )}
                       </div>
                     </li>
                   );

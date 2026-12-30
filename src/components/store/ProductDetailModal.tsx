@@ -16,6 +16,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
   const [quantity, setQuantity] = useState(1);
   const [imageError, setImageError] = useState(false);
   const [justAdded, setJustAdded] = useState(false);
+  const [limitWarning, setLimitWarning] = useState<string | null>(null);
 
   useEffect(() => {
     if (product) {
@@ -23,6 +24,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
       setQuantity(1);
       setImageError(false);
       setJustAdded(false);
+      setLimitWarning(null);
     }
   }, [product]);
 
@@ -59,7 +61,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
 
   const handleAddToCart = (openCart: boolean) => {
     if (!activeVariant || isSoldOut) return;
-    addItem(product, activeVariant, effectiveQty, { openCart });
+    const result = addItem(product, activeVariant, effectiveQty, { openCart });
+    if (result.message) {
+      setLimitWarning(result.message);
+    } else {
+      setLimitWarning(null);
+    }
+    if (!result.ok) return;
     if (openCart) {
       onClose();
     } else {
@@ -184,7 +192,10 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
                 <button
                   type="button"
                   disabled={isSoldOut}
-                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                  onClick={() => {
+                    setLimitWarning(null);
+                    setQuantity((q) => Math.max(1, q - 1));
+                  }}
                   aria-label={t('Disminuir cantidad', 'Decrease quantity')}
                   className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition-colors cursor-pointer"
                 >
@@ -195,8 +206,25 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
                 </span>
                 <button
                   type="button"
-                  disabled={isSoldOut || effectiveQty >= maxQty}
-                  onClick={() => setQuantity((q) => Math.min(maxQty, q + 1))}
+                  disabled={isSoldOut}
+                  onClick={() => {
+                    if (effectiveQty >= maxQty) {
+                      setLimitWarning(
+                        maxQty === 1
+                          ? t(
+                              'No hay más de 1 unidad disponible de este producto.',
+                              'Only 1 unit is available for this product.'
+                            )
+                          : t(
+                              `No hay más de ${maxQty} unidades disponibles de este producto.`,
+                              `Only ${maxQty} units are available for this product.`
+                            )
+                      );
+                      return;
+                    }
+                    setLimitWarning(null);
+                    setQuantity((q) => Math.min(maxQty, q + 1));
+                  }}
                   aria-label={t('Aumentar cantidad', 'Increase quantity')}
                   className="w-10 h-10 flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition-colors cursor-pointer"
                 >
@@ -226,7 +254,16 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
               </button>
             </div>
 
-            {stockItem && !isSoldOut && (
+            {limitWarning && (
+              <div
+                role="alert"
+                className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs font-medium text-amber-900"
+              >
+                {limitWarning}
+              </div>
+            )}
+
+            {stockItem && !isSoldOut && !limitWarning && (
               <p className="text-[11px] text-slate-500">
                 {t(
                   `Límite disponible según inventario actual: ${maxQty} unidad(es).`,
