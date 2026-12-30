@@ -27,8 +27,10 @@ import type {
 import {
   GoogleSheetsAuthError,
   type SheetsAdminUser,
+  forgetStoreAdminDevice,
   initGoogleSheetsAuth,
   preloadGoogleAuthConfig,
+  rememberStoreAdminDevice,
   signInWithGoogleForSheets,
   signOutGoogleSheets,
 } from '../../lib/googleSheetsAuth';
@@ -54,6 +56,8 @@ interface StoreAdminPanelProps {
   isOpen: boolean;
   onClose: () => void;
   onInventorySynced: () => Promise<void>;
+  onAdminRecognized?: () => void;
+  onAdminForgotten?: () => void;
 }
 
 interface PendingConfirm {
@@ -127,6 +131,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   isOpen,
   onClose,
   onInventorySynced,
+  onAdminRecognized,
+  onAdminForgotten,
 }) => {
   const { t } = useLanguage();
   const { allProducts, customProductIds } = useCart();
@@ -311,6 +317,10 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
       try {
         // Verify admin orders access first so non-admin Google accounts cannot even read/sync
         await loadOrdersFromBackend(token);
+        // Remember this verified admin browser via HttpOnly cookie for 30 days
+        void rememberStoreAdminDevice(token).then((ok) => {
+          if (ok) onAdminRecognized?.();
+        });
 
         // Fetch current backend inventory so real web sales are NEVER overwritten by stale Sheet rows
         const dbInventoryById = new Map<string, StoreInventoryItem>();
@@ -403,6 +413,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           handleAuthExpired();
         } else if (msg.startsWith('GOOGLE_ADMIN_DENIED:')) {
           const clean = msg.replace('GOOGLE_ADMIN_DENIED:', '').trim();
+          await forgetStoreAdminDevice();
+          onAdminForgotten?.();
           await signOutGoogleSheets();
           setGoogleUser(null);
           setAccessToken(null);
@@ -417,7 +429,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         setBusy(false);
       }
     },
-    [t, allProducts, syncInventoryToBackend, loadOrdersFromBackend, handleAuthExpired]
+    [t, allProducts, syncInventoryToBackend, loadOrdersFromBackend, handleAuthExpired, onAdminRecognized, onAdminForgotten]
   );
 
   const handleSignIn = async () => {
@@ -464,6 +476,13 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
     setOrderEdits({});
     setFeedback(null);
     setNeedsInit(false);
+  };
+
+  const handleForgetDevice = async () => {
+    await forgetStoreAdminDevice();
+    await handleSignOut();
+    onAdminForgotten?.();
+    onClose();
   };
 
   const updateRowField = (
@@ -1120,6 +1139,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>{t('Desconectar', 'Sign out')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleForgetDevice()}
+                    title={t('Ocultar el botón Administrar stock en este navegador', 'Hide Manage stock button on this browser')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-transparent border border-transparent text-[11px] font-medium text-slate-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <span>{t('Ocultar en este equipo', 'Hide on this device')}</span>
                   </button>
                 </div>
               </div>

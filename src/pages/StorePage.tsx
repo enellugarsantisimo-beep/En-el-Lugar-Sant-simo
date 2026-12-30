@@ -13,6 +13,10 @@ import { useAuth } from '../context/AuthContext';
 import { ProductDetailModal } from '../components/store/ProductDetailModal';
 import { StoreAdminPanel } from '../components/store/StoreAdminPanel';
 import {
+  checkStoreAdminCookieSession,
+  startGoogleAdminOneTap,
+} from '../lib/googleSheetsAuth';
+import {
   ChevronLeft,
   ChevronRight,
   ShoppingBag,
@@ -48,7 +52,8 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
     refreshCatalog,
   } = useCart();
 
-  const isStoreAdmin = Boolean(user?.isStoreAdmin);
+  const [googleAdminRecognized, setGoogleAdminRecognized] = useState(false);
+  const isStoreAdmin = Boolean(user?.isStoreAdmin || googleAdminRecognized);
 
   const [heroSlide, setHeroSlide] = useState<0 | 1 | 2>(0);
   const [isHeroHovered, setIsHeroHovered] = useState(false);
@@ -58,6 +63,32 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
   const [addedFeedbackId, setAddedFeedbackId] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [isAdminOpen, setIsAdminOpen] = useState(false);
+
+  // Check if this browser is already recognized as the official admin (HttpOnly cookie),
+  // otherwise silently offer Google One Tap (zero typing user or password!)
+  useEffect(() => {
+    let active = true;
+    let cancelOneTap: (() => void) | null = null;
+    void checkStoreAdminCookieSession().then((sess) => {
+      if (!active) return;
+      if (sess.isAdmin) {
+        setGoogleAdminRecognized(true);
+        return;
+      }
+      if (!user?.isStoreAdmin) {
+        void startGoogleAdminOneTap(() => {
+          if (active) setGoogleAdminRecognized(true);
+        }).then((cleanup) => {
+          if (active) cancelOneTap = cleanup;
+          else cleanup();
+        });
+      }
+    });
+    return () => {
+      active = false;
+      cancelOneTap?.();
+    };
+  }, [user?.isStoreAdmin]);
 
   // Allow owner admin to open the Google OAuth admin panel directly via /#/tienda?admin=1
   // (Backend still strictly verifies the Google account email against the admin allowlist)
@@ -685,6 +716,8 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
         isOpen={isAdminOpen}
         onClose={() => setIsAdminOpen(false)}
         onInventorySynced={refreshCatalog}
+        onAdminRecognized={() => setGoogleAdminRecognized(true)}
+        onAdminForgotten={() => setGoogleAdminRecognized(false)}
       />
     </div>
   );

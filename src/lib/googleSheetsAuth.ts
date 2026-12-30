@@ -25,6 +25,17 @@ interface GoogleTokenClient {
 
 interface GoogleIdentityGlobal {
   accounts?: {
+    id?: {
+      initialize: (config: {
+        client_id: string;
+        callback: (response: { credential?: string }) => void;
+        auto_select?: boolean;
+        cancel_on_tap_outside?: boolean;
+        context?: 'signin' | 'signup' | 'use';
+      }) => void;
+      prompt: () => void;
+      cancel: () => void;
+    };
     oauth2?: {
       initTokenClient: (config: {
         client_id: string;
@@ -124,6 +135,102 @@ export const waitForGisScript = async (timeoutMs = 3500): Promise<boolean> => {
     if (window.google?.accounts?.oauth2) return true;
   }
   return Boolean(window.google?.accounts?.oauth2);
+};
+
+export const checkStoreAdminCookieSession = async (): Promise<{
+  isAdmin: boolean;
+  email: string | null;
+}> => {
+  try {
+    const res = await fetch(`${API_BASE}/api/store/admin/session`, {
+      cache: 'no-store',
+      credentials: 'include',
+    });
+    if (!res.ok) return { isAdmin: false, email: null };
+    const data = (await res.json()) as { isAdmin?: boolean; email?: string | null };
+    return {
+      isAdmin: Boolean(data?.isAdmin),
+      email: typeof data?.email === 'string' ? data.email : null,
+    };
+  } catch {
+    return { isAdmin: false, email: null };
+  }
+};
+
+export const rememberStoreAdminDevice = async (accessToken: string): Promise<boolean> => {
+  try {
+    const res = await fetch(`${API_BASE}/api/store/admin/identify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ accessToken }),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { isAdmin?: boolean };
+    return Boolean(data?.isAdmin);
+  } catch {
+    return false;
+  }
+};
+
+export const forgetStoreAdminDevice = async (): Promise<void> => {
+  try {
+    await fetch(`${API_BASE}/api/store/admin/logout-device`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+  } catch {
+    // Ignore network error
+  }
+};
+
+export const startGoogleAdminOneTap = async (
+  onRecognized: (email: string) => void
+): Promise<() => void> => {
+  let cancelled = false;
+  const clientId = await preloadGoogleAuthConfig();
+  if (cancelled || !clientId) return () => {};
+  const loaded = await waitForGisScript(4000);
+  if (cancelled || !loaded || !window.google?.accounts?.id) return () => {};
+
+  try {
+    window.google.accounts.id.initialize({
+      client_id: clientId,
+      auto_select: true,
+      cancel_on_tap_outside: true,
+      context: 'signin',
+      callback: async (response) => {
+        if (cancelled || !response?.credential) return;
+        try {
+          const res = await fetch(`${API_BASE}/api/store/admin/identify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ idToken: response.credential }),
+          });
+          if (!res.ok) return;
+          const data = (await res.json()) as { isAdmin?: boolean; email?: string };
+          if (data?.isAdmin && data?.email && !cancelled) {
+            onRecognized(data.email);
+          }
+        } catch {
+          // Silent ignore for non-admin visitors
+        }
+      },
+    });
+    window.google.accounts.id.prompt();
+  } catch {
+    // Silent fallback
+  }
+
+  return () => {
+    cancelled = true;
+    try {
+      window.google?.accounts?.id?.cancel();
+    } catch {
+      // Ignore cancel errors
+    }
+  };
 };
 
 export class GoogleSheetsAuthError extends Error {

@@ -2304,6 +2304,167 @@ async function startServer() {
     });
   });
 
+  // HttpOnly HMAC-signed cookie helpers to remember the verified owner admin browser
+  // without storing any token in localStorage/sessionStorage or asking for password
+  const STORE_ADMIN_COOKIE_NAME = 'eels_store_admin';
+  const STORE_ADMIN_COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+  const ephemeralAdminCookieSecret = crypto.randomBytes(32).toString('hex');
+
+  function getStoreAdminCookieSecret(): string {
+    return (
+      process.env.STORE_ADMIN_COOKIE_SECRET ||
+      process.env.SESSION_SECRET ||
+      process.env.CRON_SECRET ||
+      process.env.WOMPI_INTEGRITY_SECRET ||
+      ephemeralAdminCookieSecret
+    );
+  }
+
+  function parseCookieHeader(header: string | undefined): Record<string, string> {
+    const map: Record<string, string> = {};
+    if (!header) return map;
+    for (const part of header.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const key = part.slice(0, idx).trim();
+      const val = part.slice(idx + 1).trim();
+      if (key) map[key] = decodeURIComponent(val);
+    }
+    return map;
+  }
+
+  function signStoreAdminCookie(email: string): string {
+    const payload = Buffer.from(
+      JSON.stringify({ email: email.toLowerCase(), exp: Date.now() + STORE_ADMIN_COOKIE_MAX_AGE_MS }),
+      'utf8'
+    ).toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', getStoreAdminCookieSecret())
+      .update(payload)
+      .digest('base64url');
+    return `${payload}.${sig}`;
+  }
+
+  function readVerifiedStoreAdminCookie(req: express.Request): string | null {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const raw = cookies[STORE_ADMIN_COOKIE_NAME];
+    if (!raw || !raw.includes('.')) return null;
+    const [payload, sig] = raw.split('.');
+    if (!payload || !sig) return null;
+    const expectedSig = crypto
+      .createHmac('sha256', getStoreAdminCookieSecret())
+      .update(payload)
+      .digest('base64url');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    try {
+      const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+        email?: string;
+        exp?: number;
+      };
+      if (!decoded?.email || !decoded?.exp || Date.now() > decoded.exp) return null;
+      return isEmailStoreAdmin(decoded.email) ? decoded.email.toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function setStoreAdminCookie(req: express.Request, res: express.Response, email: string) {
+    const isHttps = Boolean(req.secure || String(req.get('x-forwarded-proto') || '').includes('https'));
+    res.cookie(STORE_ADMIN_COOKIE_NAME, signStoreAdminCookie(email), {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isHttps,
+      path: '/',
+      maxAge: STORE_ADMIN_COOKIE_MAX_AGE_MS,
+    });
+  }
+
+  function clearStoreAdminCookie(req: express.Request, res: express.Response) {
+    const isHttps = Boolean(req.secure || String(req.get('x-forwarded-proto') || '').includes('https'));
+    res.clearCookie(STORE_ADMIN_COOKIE_NAME, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isHttps,
+      path: '/',
+    });
+  }
+
+  app.get('/api/store/admin/session', (req, res) => {
+    const email = readVerifiedStoreAdminCookie(req);
+    return res.json({ isAdmin: Boolean(email), email });
+  });
+
+  app.post('/api/store/admin/identify', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+    const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
+    const configuredClientId = (
+      process.env.GOOGLE_OAUTH_CLIENT_ID ||
+      process.env.VITE_GOOGLE_OAUTH_CLIENT_ID ||
+      ''
+    ).trim();
+
+    try {
+      if (idToken && idToken.length <= 4096) {
+        const infoRes = await fetch(
+          `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+          { signal: AbortSignal.timeout(7000) }
+        );
+        if (!infoRes.ok) {
+          clearStoreAdminCookie(req, res);
+          return res.status(401).json({ isAdmin: false, error: 'Token de Google no válido.' });
+        }
+        const info = (await infoRes.json()) as {
+          aud?: string;
+          email?: string;
+          email_verified?: string | boolean;
+        };
+        if (configuredClientId && String(info.aud || '').trim() !== configuredClientId) {
+          clearStoreAdminCookie(req, res);
+          return res.status(403).json({ isAdmin: false, error: 'Audiencia de token no válida.' });
+        }
+        const emailVerified = info.email_verified === true || String(info.email_verified) === 'true';
+        const email = String(info.email || '').trim().toLowerCase();
+        if (!emailVerified || !isEmailStoreAdmin(email)) {
+          clearStoreAdminCookie(req, res);
+          return res.status(403).json({ isAdmin: false, error: 'Esta cuenta de Google no es la administradora.' });
+        }
+        setStoreAdminCookie(req, res, email);
+        return res.json({ isAdmin: true, email });
+      }
+
+      if (accessToken && accessToken.length >= 20 && accessToken.length <= 4096) {
+        const infoRes = await fetch(
+          `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+          { signal: AbortSignal.timeout(7000) }
+        );
+        if (!infoRes.ok) {
+          clearStoreAdminCookie(req, res);
+          return res.status(401).json({ isAdmin: false, error: 'Sesión de Google expirada.' });
+        }
+        const info = (await infoRes.json()) as { scope?: string; email?: string };
+        const email = String(info.email || '').trim().toLowerCase();
+        if (!String(info.scope || '').includes('spreadsheets') || !isEmailStoreAdmin(email)) {
+          clearStoreAdminCookie(req, res);
+          return res.status(403).json({ isAdmin: false, error: 'Esta cuenta de Google no es la administradora.' });
+        }
+        setStoreAdminCookie(req, res, email);
+        return res.json({ isAdmin: true, email });
+      }
+
+      return res.status(400).json({ isAdmin: false, error: 'Falta credencial de Google.' });
+    } catch {
+      return res.status(502).json({ isAdmin: false, error: 'No se pudo verificar la cuenta con Google.' });
+    }
+  });
+
+  app.post('/api/store/admin/logout-device', (req, res) => {
+    clearStoreAdminCookie(req, res);
+    return res.json({ cleared: true });
+  });
+
   // Public real-time inventory endpoint for storefront & cart limits
   app.get('/api/store/inventory', async (_req, res) => {
     try {
