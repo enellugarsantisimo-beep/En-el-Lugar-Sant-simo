@@ -71,6 +71,48 @@ export function makeUniqueSku(numericId: string, existingSku: string | undefined
  * Normalizes product image URLs, converting Google Drive sharing links to direct
  * embeddable URLs and extracting URLs if the user pasted =IMAGE("https://...").
  */
+export const CATEGORY_DROPDOWN_OPTIONS = [
+  'Libros',
+  'Hogar',
+  'Vestuario',
+  'Papelería',
+] as const;
+
+export function normalizeCategoryLabel(raw: unknown): (typeof CATEGORY_DROPDOWN_OPTIONS)[number] {
+  const norm = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (norm.includes('libr')) return 'Libros';
+  if (
+    norm.includes('vest') ||
+    norm.includes('ropa') ||
+    norm.includes('camis') ||
+    norm.includes('gorr') ||
+    norm.includes('chaquet') ||
+    norm.includes('talla') ||
+    norm.includes('polo')
+  ) {
+    return 'Vestuario';
+  }
+  if (norm.includes('papel') || norm.includes('cuadern') || norm.includes('libret')) return 'Papelería';
+  return 'Hogar';
+}
+
+export function isGooglePhotosAlbumOrPageUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'photos.google.com' || host === 'photos.app.goo.gl';
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeProductImageUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   let trimmed = raw.trim().slice(0, 500);
@@ -97,6 +139,11 @@ export function normalizeProductImageUrl(raw: unknown): string {
 
   try {
     const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    // Google Photos album/share URLs are HTML pages, not direct image files
+    if (host === 'photos.google.com' || host === 'photos.app.goo.gl') {
+      return '';
+    }
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return parsed.toString();
     }
@@ -205,6 +252,103 @@ export async function getSpreadsheetMetadata(
 }
 
 const AUTO_FORMULA_LAST_ROW = 200;
+
+/**
+ * Applies non-destructive data validations and numeric formatting on Inventario:
+ * - Column A (A2:A200): strict integer number format ("0") & validation >= 1
+ * - Column C (C2:C200): dropdown list ("Libros", "Hogar", "Vestuario", "Papelería")
+ * NEVER alters cell values or formulas in H..K, O, or P.
+ */
+export async function applyInventorySheetValidations(
+  accessToken: string,
+  spreadsheetId = DEFAULT_STOCK_SPREADSHEET_ID,
+  knownMeta?: SheetMetadata
+): Promise<boolean> {
+  try {
+    const meta = knownMeta || (await getSpreadsheetMetadata(accessToken, spreadsheetId));
+    const invSheet = meta.sheets.find((s) => s.title === INVENTORY_TAB_NAME);
+    if (!invSheet) return false;
+
+    const sheetId = invSheet.sheetId;
+    const lastRowIndex = AUTO_FORMULA_LAST_ROW; // exclusive 0-based -> covers rows 2..200
+
+    await sheetsFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            // Format Column A (ID Producto) as plain integer ("0")
+            {
+              repeatCell: {
+                range: {
+                  sheetId,
+                  startRowIndex: 1,
+                  endRowIndex: lastRowIndex,
+                  startColumnIndex: 0,
+                  endColumnIndex: 1,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    numberFormat: { type: 'NUMBER', pattern: '0' },
+                  },
+                },
+                fields: 'userEnteredFormat.numberFormat',
+              },
+            },
+            // Strict numeric validation on Column A (ID Producto)
+            {
+              setDataValidation: {
+                range: {
+                  sheetId,
+                  startRowIndex: 1,
+                  endRowIndex: lastRowIndex,
+                  startColumnIndex: 0,
+                  endColumnIndex: 1,
+                },
+                rule: {
+                  condition: {
+                    type: 'NUMBER_GREATER_THAN_EQ',
+                    values: [{ userEnteredValue: '1' }],
+                  },
+                  inputMessage: 'Solo números enteros únicos (ej. 1007).',
+                  strict: true,
+                  showCustomUi: false,
+                },
+              },
+            },
+            // Dropdown list validation on Column C (Categoría)
+            {
+              setDataValidation: {
+                range: {
+                  sheetId,
+                  startRowIndex: 1,
+                  endRowIndex: lastRowIndex,
+                  startColumnIndex: 2,
+                  endColumnIndex: 3,
+                },
+                rule: {
+                  condition: {
+                    type: 'ONE_OF_LIST',
+                    values: CATEGORY_DROPDOWN_OPTIONS.map((v) => ({ userEnteredValue: v })),
+                  },
+                  inputMessage: 'Elige una categoría de la lista desplegable.',
+                  strict: true,
+                  showCustomUi: true,
+                },
+              },
+            },
+          ],
+        }),
+      }
+    );
+    return true;
+  } catch {
+    // Non-fatal if Sheets Table restricts one of the validation rules
+    return false;
+  }
+}
 
 function getFormulaSyntax(locale: string): { sep: string; ifFn: string; altIfFn: string } {
   const norm = (locale || 'es_CO').toLowerCase();
@@ -404,6 +548,7 @@ function normalizeItemsWithUniqueIds(rawItems: StoreInventoryItem[]): {
       productId: finalId,
       sku: finalSku,
       productName: cleanName,
+      category: normalizeCategoryLabel(item.category),
       imageUrl: normalizeProductImageUrl(item.imageUrl),
     });
   }
@@ -594,6 +739,7 @@ export async function initializeStoreSpreadsheet(
   );
 
   await ensureFormulasHaveNoError(accessToken, spreadsheetId, normalized, meta.locale);
+  await applyInventorySheetValidations(accessToken, spreadsheetId);
 
   return { inventoryCount: inventoryRows.length, orderCount: orderRows.length };
 }
@@ -821,6 +967,7 @@ export async function writeInventoryToSheet(
   );
 
   await ensureFormulasHaveNoError(accessToken, spreadsheetId, normalized, meta.locale);
+  await applyInventorySheetValidations(accessToken, spreadsheetId, meta);
 
   return normalized;
 }
@@ -1003,10 +1150,36 @@ function completarFormulasFila(sheet, row) {
   sheet.getRange(row, 16).setFormula('=SI(A' + row + '="";"";"${STORE_UPLOAD_PHOTO_BASE_URL}"&A' + row + ')');
 }
 
+function aplicarValidacionesInventario(sheet) {
+  try {
+    // Columna A (A2:A200): solo números enteros
+    const idRange = sheet.getRange(2, 1, 199, 1);
+    idRange.setNumberFormat('0');
+    const numRule = SpreadsheetApp.newDataValidation()
+      .requireNumberGreaterThanOrEqualTo(1)
+      .setAllowInvalid(false)
+      .setHelpText('Solo números enteros únicos (ej. 1007).')
+      .build();
+    idRange.setDataValidation(numRule);
+
+    // Columna C (C2:C200): lista desplegable de categorías
+    const catRange = sheet.getRange(2, 3, 199, 1);
+    const catRule = SpreadsheetApp.newDataValidation()
+      .requireValueInList(['Libros', 'Hogar', 'Vestuario', 'Papelería'], true)
+      .setAllowInvalid(false)
+      .setHelpText('Elige una categoría de la lista.')
+      .build();
+    catRange.setDataValidation(catRule);
+  } catch (err) {
+    Logger.log('Aviso validaciones: ' + err);
+  }
+}
+
 function sincronizarTodoAhora() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(INVENTARIO_TAB);
   if (!sheet) return;
+  aplicarValidacionesInventario(sheet);
   const lastRow = Math.min(200, Math.max(2, sheet.getLastRow()));
   for (let r = 2; r <= lastRow; r++) {
     const idVal = String(sheet.getRange(r, 1).getValue() || '').trim();

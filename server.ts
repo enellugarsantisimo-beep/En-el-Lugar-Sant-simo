@@ -2297,6 +2297,11 @@ async function startServer() {
     }
     try {
       const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      // Reject Google Photos album/share HTML pages (not direct image files)
+      if (host === 'photos.google.com' || host === 'photos.app.goo.gl') {
+        return '';
+      }
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
     } catch {
       // Invalid URL
@@ -2637,14 +2642,14 @@ async function startServer() {
       if (rawPid.toUpperCase() === 'TOTALES' || rawName.toUpperCase() === 'TOTALES') continue;
 
       let productId = BASE_PRODUCT_NUMERIC_IDS[rawPid] || rawPid;
-      if (!productId || !/^[a-zA-Z0-9_-]{1,80}$/.test(productId) || usedIds.has(productId)) {
+      if (!productId || !/^\d{1,12}$/.test(productId) || usedIds.has(productId)) {
         productId = getNextNumericProductId(usedIds);
       }
       usedIds.add(productId);
 
       const sku = makeUniqueSkuServer(productId, obj.sku, usedSkus);
       const productName = rawName || productId;
-      const category = typeof obj.category === 'string' ? obj.category.trim().slice(0, 80) : 'Hogar';
+      const category = CATEGORY_LABELS_MAP[normalizeCategorySlug(obj.category)].es;
       const variantLabel = typeof obj.variantLabel === 'string' ? obj.variantLabel.trim().slice(0, 160) : 'Estándar';
       const description = typeof obj.description === 'string' ? obj.description.trim().slice(0, 1000) : '';
       const imageUrl = sanitizeProductImageUrl(obj.imageUrl);

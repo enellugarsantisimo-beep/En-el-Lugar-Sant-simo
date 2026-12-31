@@ -41,6 +41,7 @@ import {
 } from '../../lib/googleSheetsAuth';
 import {
   BASE_PRODUCT_NUMERIC_IDS,
+  CATEGORY_DROPDOWN_OPTIONS,
   DEFAULT_STOCK_SPREADSHEET_ID,
   DEFAULT_STOCK_SPREADSHEET_URL,
   FULFILLMENT_LABELS,
@@ -48,8 +49,11 @@ import {
   INVENTORY_TAB_NAME,
   NUMERIC_TO_BASE_PRODUCT_ID,
   ORDERS_TAB_NAME,
+  applyInventorySheetValidations,
   buildAppsScriptAutoSyncCode,
   initializeStoreSpreadsheet,
+  isGooglePhotosAlbumOrPageUrl,
+  normalizeCategoryLabel,
   normalizeProductImageUrl,
   readInventoryFromSheet,
   toSheetNumericId,
@@ -472,6 +476,10 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         const result = await readInventoryFromSheet(token, DEFAULT_STOCK_SPREADSHEET_ID);
         setSheetTitle(result.tabTitle);
         setNeedsInit(result.needsInit);
+        if (!result.needsInit) {
+          // Non-destructive: adds numeric ID validation (A2:A200) & Category dropdown (C2:C200) without touching formulas
+          void applyInventorySheetValidations(token, DEFAULT_STOCK_SPREADSHEET_ID);
+        }
 
         if (result.needsInit) {
           setInventoryRows([]);
@@ -663,6 +671,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
     productId: string,
     field:
       | 'productName'
+      | 'category'
       | 'description'
       | 'imageUrl'
       | 'sku'
@@ -678,6 +687,10 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         const next: StoreInventoryItem = { ...row };
         if (field === 'productName') {
           next.productName = String(value).slice(0, 160);
+          return next;
+        }
+        if (field === 'category') {
+          next.category = normalizeCategoryLabel(value);
           return next;
         }
         if (field === 'description') {
@@ -1721,7 +1734,20 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                             title={t('Código único SKU', 'Unique SKU')}
                                             className="w-24 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono font-medium border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#306692]"
                                           />
-                                          <span className="text-slate-400">{row.category}</span>
+                                          <select
+                                            value={normalizeCategoryLabel(row.category)}
+                                            onChange={(e) =>
+                                              updateRowField(row.productId, 'category', e.target.value)
+                                            }
+                                            aria-label={t('Categoría', 'Category')}
+                                            className="px-1.5 py-0.5 rounded bg-white text-slate-700 font-medium border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#306692] cursor-pointer"
+                                          >
+                                            {CATEGORY_DROPDOWN_OPTIONS.map((cat) => (
+                                              <option key={cat} value={cat}>
+                                                {cat}
+                                              </option>
+                                            ))}
+                                          </select>
                                         </div>
                                       </div>
                                     </div>
@@ -1776,6 +1802,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                         />
                                       </label>
                                     </div>
+                                    {isGooglePhotosAlbumOrPageUrl(row.imageUrl) && (
+                                      <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 leading-snug">
+                                        {t(
+                                          'Ese link es un álbum o página de Google Fotos (no una imagen directa). Descarga la foto y usa «Subir foto» al lado, o clic derecho → «Copiar dirección de la imagen».',
+                                          'That link is a Google Photos album/page (not a direct image). Download the photo and click «Upload photo», or right-click → «Copy image address».'
+                                        )}
+                                      </p>
+                                    )}
                                   </td>
                                   <td className="px-3 py-2 text-right">
                                     <input
@@ -1863,8 +1897,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <p className="text-[11px] text-slate-500">
                           {t(
-                            'Fórmulas con ";" sin errores ni fila TOTALES. En la columna N (Imagen URL) aparece la foto y en la columna P (Subir Imagen Link) tienes el enlace directo de cada producto para subirla desde tu PC o celular.',
-                            'Formulas use ";" with no errors or TOTALS row. Column N shows the photo URL and Column P gives a clickable link for every product to upload a photo directly.'
+                            'Columna A solo números únicos · Columna C lista desplegable · Fórmulas con ";" intactas y sin fila TOTALES · Columna N foto y Columna P link para subir foto desde PC o celular.',
+                            'Column A numeric IDs only · Column C dropdown · Clean ";" formulas · Column N photo URL & Column P direct upload link.'
                           )}
                         </p>
                         <button
@@ -2040,6 +2074,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                           />
                         )}
                       </div>
+                      {isGooglePhotosAlbumOrPageUrl(newImageUrl) && (
+                        <p className="mt-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                          {t(
+                            'Ese link es un álbum o página de Google Fotos (no se puede mostrar directamente). Descarga la foto de tu álbum y pulsa «Subir foto» para guardarla de forma permanente.',
+                            'That link is a Google Photos album/page (cannot display directly). Download the photo from your album and click «Upload photo» to save it permanently.'
+                          )}
+                        </p>
+                      )}
                     </div>
                     <div className="sm:col-span-2 lg:col-span-3">
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
