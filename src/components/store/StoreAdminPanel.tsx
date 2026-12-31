@@ -51,6 +51,7 @@ import {
   ORDERS_TAB_NAME,
   applyInventorySheetValidations,
   buildAppsScriptAutoSyncCode,
+  getCategorySkuCode,
   initializeStoreSpreadsheet,
   isGooglePhotosAlbumOrPageUrl,
   isGooglePhotosShareUrl,
@@ -272,6 +273,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   const [newStock, setNewStock] = useState('20');
   const [newStatus, setNewStatus] = useState<StoreStockStatus>('PRODUCTO_DISPONIBLE');
   const [newImageUrl, setNewImageUrl] = useState('');
+  const [newExtraField, setNewExtraField] = useState('');
 
   const [thumbFailed, setThumbFailed] = useState<Record<string, boolean>>({});
   const [uploadingProductId, setUploadingProductId] = useState<string | null>(null);
@@ -716,6 +718,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
       | 'description'
       | 'imageUrl'
       | 'sku'
+      | 'extraField'
       | 'stockInitial'
       | 'stockSold'
       | 'unitPriceCOP'
@@ -731,7 +734,9 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           return next;
         }
         if (field === 'category') {
-          next.category = normalizeCategoryLabel(value);
+          const normalizedCat = normalizeCategoryLabel(value);
+          next.category = normalizedCat;
+          next.categorySku = getCategorySkuCode(normalizedCat);
           return next;
         }
         if (field === 'description') {
@@ -744,6 +749,10 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         }
         if (field === 'sku') {
           next.sku = String(value).toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 40);
+          return next;
+        }
+        if (field === 'extraField') {
+          next.extraField = String(value).slice(0, 240);
           return next;
         }
         if (field === 'stockInitial') next.stockInitial = Math.max(0, Math.round(Number(value) || 0));
@@ -1104,6 +1113,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
               stockInitial: parsedStock,
               productStatus: parsedStock <= 0 ? 'AGOTADO' : newStatus,
               imageUrl: normalizeProductImageUrl(newImageUrl),
+              extraField: newExtraField.trim().slice(0, 240),
             }),
           });
           if (res.status === 401) {
@@ -1124,6 +1134,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                   return {
                     productId: numId,
                     sku: `ELS-${numId}`,
+                    categorySku: getCategorySkuCode(p.categoryLabelEs),
+                    extraField: '',
                     productName: p.nameEs,
                     category: p.categoryLabelEs,
                     variantLabel: p.variants.map((v) => v.labelEs).join(' / '),
@@ -1164,6 +1176,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           setNewPrice('');
           setNewStock('20');
           setNewImageUrl('');
+          setNewExtraField('');
           setActiveTab('inventory');
           setFeedback({
             type: 'success',
@@ -1857,10 +1870,16 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                             onChange={(e) =>
                                               updateRowField(row.productId, 'sku', e.target.value)
                                             }
-                                            aria-label={t('Código único SKU', 'Unique SKU')}
-                                            title={t('Código único SKU', 'Unique SKU')}
+                                            aria-label={t('Código único SKU por producto', 'Unique Product SKU')}
+                                            title={t('SKU Producto (Columna O)', 'Product SKU (Column O)')}
                                             className="w-24 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono font-medium border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#306692]"
                                           />
+                                          <span
+                                            title={t('SKU Categoría automático (Columna Q)', 'Automatic Category SKU (Column Q)')}
+                                            className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-mono font-semibold border border-emerald-200"
+                                          >
+                                            {row.categorySku || getCategorySkuCode(row.category)}
+                                          </span>
                                           <select
                                             value={normalizeCategoryLabel(row.category)}
                                             onChange={(e) =>
@@ -1887,6 +1906,17 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                       placeholder={t('Descripción visible en la Tienda y Sheets...', 'Description shown in Store and Sheets...')}
                                       aria-label={t('Descripción del producto', 'Product description')}
                                       className="w-full px-2 py-1 text-[11px] text-slate-600 border border-slate-200 rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={row.extraField || ''}
+                                      onChange={(e) =>
+                                        updateRowField(row.productId, 'extraField', e.target.value)
+                                      }
+                                      maxLength={240}
+                                      placeholder={t('Campo extra (Col. R: ej. Edición limitada, Material, Autor...)', 'Custom field (Col. R: e.g. Limited edition, Material, Author...)')}
+                                      aria-label={t('Campo extra del producto', 'Product custom field')}
+                                      className="w-full px-2 py-1 text-[11px] text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#306692]"
                                     />
                                     <div className="flex items-center gap-1.5">
                                       <input
@@ -2044,8 +2074,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <p className="text-[11px] text-slate-500">
                           {t(
-                            'Columna A solo números únicos · Columna C lista desplegable · Fórmulas con ";" intactas y sin fila TOTALES · Columna N foto y Columna P link para subir foto desde PC o celular.',
-                            'Column A numeric IDs only · Column C dropdown · Clean ";" formulas · Column N photo URL & Column P direct upload link.'
+                            'Col. A solo números · Col. C lista desplegable · Col. O SKU Producto · Col. Q SKU Categoría automático · Col. R Campo Extra editable · Fórmulas con ";" intactas y sin fila TOTALES.',
+                            'Col. A numeric IDs · Col. C dropdown · Col. O Product SKU · Col. Q auto Category SKU · Col. R editable Custom Field · Clean ";" formulas.'
                           )}
                         </p>
                         <button
@@ -2247,6 +2277,22 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                           )}
                         </p>
                       )}
+                    </div>
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {t('Campo extra (Columna R en Sheets · opcional)', 'Custom field (Column R in Sheets · optional)')}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={240}
+                        value={newExtraField}
+                        onChange={(e) => setNewExtraField(e.target.value)}
+                        placeholder={t(
+                          'Ej. Edición limitada, 100% algodón, Autor: ..., Envío gratis',
+                          'E.g. Limited edition, 100% cotton, Author: ..., Free shipping'
+                        )}
+                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                      />
                     </div>
                     <div className="sm:col-span-2 lg:col-span-3">
                       <label className="block text-xs font-semibold text-slate-700 mb-1">

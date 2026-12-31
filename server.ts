@@ -858,6 +858,8 @@ async function getReadyDbPool(): Promise<Pool | null> {
         CREATE TABLE IF NOT EXISTS store_inventory (
           product_id VARCHAR(80) NOT NULL PRIMARY KEY,
           sku VARCHAR(60) NOT NULL DEFAULT '',
+          category_sku VARCHAR(40) NOT NULL DEFAULT '',
+          extra_field VARCHAR(240) NOT NULL DEFAULT '',
           product_name VARCHAR(160) NOT NULL,
           category VARCHAR(80) NOT NULL DEFAULT '',
           variant_label VARCHAR(160) NOT NULL DEFAULT '',
@@ -885,6 +887,12 @@ async function getReadyDbPool(): Promise<Pool | null> {
       }
       if (!existingInvCols.has('sku')) {
         await dbPool!.query(`ALTER TABLE store_inventory ADD COLUMN sku VARCHAR(60) NOT NULL DEFAULT '' AFTER product_id`);
+      }
+      if (!existingInvCols.has('category_sku')) {
+        await dbPool!.query(`ALTER TABLE store_inventory ADD COLUMN category_sku VARCHAR(40) NOT NULL DEFAULT '' AFTER sku`);
+      }
+      if (!existingInvCols.has('extra_field')) {
+        await dbPool!.query(`ALTER TABLE store_inventory ADD COLUMN extra_field VARCHAR(240) NOT NULL DEFAULT '' AFTER category_sku`);
       }
       // Custom products added by admin directly from the Store panel or Google Sheets
       await dbPool!.query(`
@@ -2207,6 +2215,8 @@ async function startServer() {
   interface MemoryInventoryItem {
     productId: string;
     sku?: string;
+    categorySku?: string;
+    extraField?: string;
     productName: string;
     category: string;
     variantLabel: string;
@@ -2264,6 +2274,13 @@ async function startServer() {
     if (norm.includes('papel') || norm.includes('cuadern') || norm.includes('libret')) return 'papeleria';
     return 'hogar';
   }
+  function getCategorySkuCode(raw: unknown): 'CAT-LIB' | 'CAT-HOG' | 'CAT-VES' | 'CAT-PAP' {
+    const slug = normalizeCategorySlug(raw);
+    if (slug === 'libros') return 'CAT-LIB';
+    if (slug === 'vestuario') return 'CAT-VES';
+    if (slug === 'papeleria') return 'CAT-PAP';
+    return 'CAT-HOG';
+  }
   function parseVariantsList(rawText: string): Array<{ id: string; labelEs: string; labelEn: string }> {
     const labels = rawText
       ? rawText
@@ -2296,8 +2313,19 @@ async function startServer() {
       return `https://lh3.googleusercontent.com/d/${driveOpenMatch[1]}`;
     }
     try {
-      const parsed = new URL(trimmed);
-      const host = parsed.hostname.toLowerCase();
+      let parsed = new URL(trimmed);
+      let host = parsed.hostname.toLowerCase();
+      // Unwrap real direct image URL from Yahoo / Google / Bing image search links
+      if (host.includes('images.search.yahoo.') || (host.includes('google.') && parsed.pathname.includes('/imgres')) || host.includes('bing.com')) {
+        const embedded = parsed.searchParams.get('imgurl') || parsed.searchParams.get('mediaurl');
+        if (embedded) {
+          const inner = new URL(embedded);
+          if (inner.protocol === 'https:' || inner.protocol === 'http:') {
+            parsed = inner;
+            host = inner.hostname.toLowerCase();
+          }
+        }
+      }
       // Reject private Google Photos album pages (multiple photos, no single image)
       if (host === 'photos.google.com' && !parsed.pathname.startsWith('/share/')) {
         return '';
@@ -2706,7 +2734,7 @@ async function startServer() {
         const pool = await getReadyDbPool();
         if (pool) {
           const [rows] = await pool.execute<RowDataPacket[]>(
-            `SELECT product_id, sku, product_name, category, variant_label, product_description,
+            `SELECT product_id, sku, category_sku, extra_field, product_name, category, variant_label, product_description,
                     image_url, stock_initial, stock_sold, stock_available, unit_price_cop,
                     product_status, updated_at
              FROM store_inventory
@@ -2715,28 +2743,37 @@ async function startServer() {
           return res.json({
             dbConfigured: true,
             spreadsheetId: STORE_SPREADSHEET_ID,
-            items: rows.map((r) => ({
-              productId: String(r.product_id),
-              sku: r.sku ? String(r.sku) : '',
-              productName: String(r.product_name),
-              category: String(r.category || ''),
-              variantLabel: String(r.variant_label || ''),
-              description: r.product_description ? String(r.product_description) : '',
-              imageUrl: r.image_url ? sanitizeProductImageUrl(String(r.image_url)) : '',
-              stockInitial: Number(r.stock_initial || 0),
-              stockSold: Number(r.stock_sold || 0),
-              stockAvailable: Number(r.stock_available || 0),
-              unitPriceCOP: Number(r.unit_price_cop || 0),
-              productStatus: String(r.product_status || 'PRODUCTO_DISPONIBLE'),
-              updatedAt: r.updated_at,
-            })),
+            items: rows.map((r) => {
+              const cat = String(r.category || '');
+              return {
+                productId: String(r.product_id),
+                sku: r.sku ? String(r.sku) : '',
+                categorySku: r.category_sku ? String(r.category_sku) : getCategorySkuCode(cat),
+                extraField: r.extra_field ? String(r.extra_field) : '',
+                productName: String(r.product_name),
+                category: cat,
+                variantLabel: String(r.variant_label || ''),
+                description: r.product_description ? String(r.product_description) : '',
+                imageUrl: r.image_url ? sanitizeProductImageUrl(String(r.image_url)) : '',
+                stockInitial: Number(r.stock_initial || 0),
+                stockSold: Number(r.stock_sold || 0),
+                stockAvailable: Number(r.stock_available || 0),
+                unitPriceCOP: Number(r.unit_price_cop || 0),
+                productStatus: String(r.product_status || 'PRODUCTO_DISPONIBLE'),
+                updatedAt: r.updated_at,
+              };
+            }),
           });
         }
       }
       return res.json({
         dbConfigured: false,
         spreadsheetId: STORE_SPREADSHEET_ID,
-        items: Array.from(memoryStoreInventory.values()),
+        items: Array.from(memoryStoreInventory.values()).map((it) => ({
+          ...it,
+          categorySku: it.categorySku || getCategorySkuCode(it.category),
+          extraField: it.extraField || '',
+        })),
       });
     } catch (err) {
       console.error('Fetch store inventory error:', err instanceof Error ? err.message : err);
@@ -2775,6 +2812,8 @@ async function startServer() {
       const sku = makeUniqueSkuServer(productId, obj.sku, usedSkus);
       const productName = rawName || productId;
       const category = CATEGORY_LABELS_MAP[normalizeCategorySlug(obj.category)].es;
+      const categorySku = getCategorySkuCode(category);
+      const extraField = typeof obj.extraField === 'string' ? obj.extraField.trim().slice(0, 240) : '';
       const variantLabel = typeof obj.variantLabel === 'string' ? obj.variantLabel.trim().slice(0, 160) : 'Estándar';
       const description = typeof obj.description === 'string' ? obj.description.trim().slice(0, 1000) : '';
       let imageUrl = sanitizeProductImageUrl(obj.imageUrl);
@@ -2802,6 +2841,8 @@ async function startServer() {
       sanitized.push({
         productId,
         sku,
+        categorySku,
+        extraField,
         productName,
         category,
         variantLabel,
@@ -2969,10 +3010,12 @@ async function startServer() {
 
             await pool.execute(
               `INSERT INTO store_inventory
-                (product_id, sku, product_name, category, variant_label, product_description, image_url, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (product_id, sku, category_sku, extra_field, product_name, category, variant_label, product_description, image_url, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON DUPLICATE KEY UPDATE
                  sku = VALUES(sku),
+                 category_sku = VALUES(category_sku),
+                 extra_field = VALUES(extra_field),
                  product_name = VALUES(product_name),
                  category = VALUES(category),
                  variant_label = VALUES(variant_label),
@@ -2986,6 +3029,8 @@ async function startServer() {
               [
                 item.productId,
                 item.sku || `ELS-${item.productId}`,
+                item.categorySku || getCategorySkuCode(item.category),
+                item.extraField || '',
                 item.productName,
                 item.category,
                 item.variantLabel,
@@ -3124,6 +3169,8 @@ async function startServer() {
         description: row[12] !== undefined ? String(row[12]).trim().slice(0, 1000) : '',
         imageUrl: row[13] !== undefined ? String(row[13]).trim().slice(0, 500) : '',
         sku: row[14] !== undefined ? String(row[14]).trim().slice(0, 60) : '',
+        categorySku: row[16] !== undefined ? String(row[16]).trim().slice(0, 40) : '',
+        extraField: row[17] !== undefined ? String(row[17]).trim().slice(0, 240) : '',
       });
     }
     return out;
@@ -3578,6 +3625,8 @@ async function startServer() {
     const sku = makeUniqueSkuServer(productId, body.sku, usedSkus);
     const nowIso = new Date().toISOString();
     const categoryLabelEs = CATEGORY_LABELS_MAP[category]?.es || 'Hogar';
+    const categorySku = getCategorySkuCode(categoryLabelEs);
+    const extraField = typeof body.extraField === 'string' ? body.extraField.trim().slice(0, 240) : '';
     const variantLabel = variants.map((v: { labelEs: string }) => v.labelEs).join(' / ');
 
     const newProduct: MemoryCustomProduct = {
@@ -3597,6 +3646,8 @@ async function startServer() {
     const newInvItem: MemoryInventoryItem = {
       productId,
       sku,
+      categorySku,
+      extraField,
       productName: nameEs,
       category: categoryLabelEs,
       variantLabel,
@@ -3637,10 +3688,12 @@ async function startServer() {
           );
           await pool.execute(
             `INSERT INTO store_inventory
-              (product_id, sku, product_name, category, variant_label, product_description, image_url, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+              (product_id, sku, category_sku, extra_field, product_name, category, variant_label, product_description, image_url, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
              ON DUPLICATE KEY UPDATE
                sku = VALUES(sku),
+               category_sku = VALUES(category_sku),
+               extra_field = VALUES(extra_field),
                product_name = VALUES(product_name),
                category = VALUES(category),
                variant_label = VALUES(variant_label),
@@ -3650,7 +3703,7 @@ async function startServer() {
                stock_available = VALUES(stock_available),
                unit_price_cop = VALUES(unit_price_cop),
                product_status = VALUES(product_status)`,
-            [productId, sku, nameEs, categoryLabelEs, variantLabel, descriptionEs, imageUrl, stockInitial, stockInitial, priceCOP, productStatus]
+            [productId, sku, categorySku, extraField, nameEs, categoryLabelEs, variantLabel, descriptionEs, imageUrl, stockInitial, stockInitial, priceCOP, productStatus]
           );
           return res.status(201).json({
             created: true,

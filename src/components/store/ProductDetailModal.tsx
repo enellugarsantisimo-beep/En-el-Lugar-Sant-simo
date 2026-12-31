@@ -284,7 +284,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
           </div>
 
           {/* Product Details */}
-          <div className="pt-4 border-t border-slate-200 space-y-2 mt-auto">
+          <div className="pt-4 border-t border-slate-200 space-y-2.5 mt-auto">
+            {stockItem?.extraField && stockItem.extraField.trim() !== '' && (
+              <p className="text-xs font-medium text-[#245075] bg-[#f0f6fd] border border-[#306692]/20 rounded-lg px-3 py-2">
+                {stockItem.extraField}
+              </p>
+            )}
+
             <ul className="space-y-1.5 text-xs text-slate-600">
               {details.map((item, idx) => (
                 <li key={idx} className="flex items-start gap-2">
@@ -295,6 +301,18 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
                 </li>
               ))}
             </ul>
+
+            {(stockItem?.sku || stockItem?.categorySku) && (
+              <p className="text-[11px] text-slate-400 font-mono flex items-center flex-wrap gap-x-2.5 gap-y-0.5 pt-1">
+                {stockItem.sku && <span>SKU: {stockItem.sku}</span>}
+                {stockItem.sku && stockItem.categorySku && <span aria-hidden="true">·</span>}
+                {stockItem.categorySku && (
+                  <span>
+                    {t('Categoría', 'Category')}: {stockItem.categorySku}
+                  </span>
+                )}
+              </p>
+            )}
 
             {product.externalUrl && (
               <a

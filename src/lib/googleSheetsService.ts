@@ -100,6 +100,14 @@ export function normalizeCategoryLabel(raw: unknown): (typeof CATEGORY_DROPDOWN_
   return 'Hogar';
 }
 
+export function getCategorySkuCode(raw: unknown): 'CAT-LIB' | 'CAT-HOG' | 'CAT-VES' | 'CAT-PAP' {
+  const label = normalizeCategoryLabel(raw);
+  if (label === 'Libros') return 'CAT-LIB';
+  if (label === 'Vestuario') return 'CAT-VES';
+  if (label === 'Papelería') return 'CAT-PAP';
+  return 'CAT-HOG';
+}
+
 export function isGooglePhotosShareUrl(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
@@ -155,8 +163,19 @@ export function normalizeProductImageUrl(raw: unknown): string {
   }
 
   try {
-    const parsed = new URL(trimmed);
-    const host = parsed.hostname.toLowerCase();
+    let parsed = new URL(trimmed);
+    let host = parsed.hostname.toLowerCase();
+    // Unwrap real direct image URL from Yahoo / Google / Bing image search links
+    if (host.includes('images.search.yahoo.') || (host.includes('google.') && parsed.pathname.includes('/imgres')) || host.includes('bing.com')) {
+      const embedded = parsed.searchParams.get('imgurl') || parsed.searchParams.get('mediaurl');
+      if (embedded) {
+        const inner = new URL(embedded);
+        if (inner.protocol === 'https:' || inner.protocol === 'http:') {
+          parsed = inner;
+          host = inner.hostname.toLowerCase();
+        }
+      }
+    }
     // Private Google Photos album HTML pages are not direct images;
     // photos.app.goo.gl and photos.google.com/share/ ARE kept so the server converts them automatically!
     if (host === 'photos.google.com' && !parsed.pathname.startsWith('/share/')) {
@@ -191,6 +210,8 @@ export const INVENTORY_HEADERS = [
   'Imagen (URL)',
   'Código Único (SKU)',
   'Subir Imagen (Link)',
+  'SKU Categoría',
+  'Campo Extra',
 ];
 
 export const FULFILLMENT_LABELS: Record<FulfillmentStatus, string> = {
@@ -402,6 +423,10 @@ function buildUploadPhotoFormula(rowNum: number, sep: string, ifFn: string): str
   return `=${ifFn}(A${rowNum}=""${sep}""${sep}"${STORE_UPLOAD_PHOTO_BASE_URL}"&A${rowNum})`;
 }
 
+function buildCategorySkuFormula(rowNum: number, sep: string, ifFn: string): string {
+  return `=${ifFn}(A${rowNum}=""${sep}""${sep}${ifFn}(C${rowNum}="Libros"${sep}"CAT-LIB"${sep}${ifFn}(C${rowNum}="Vestuario"${sep}"CAT-VES"${sep}${ifFn}(C${rowNum}="Papelería"${sep}"CAT-PAP"${sep}"CAT-HOG"))))`;
+}
+
 function buildAutoFormulaTemplateRows(
   startRow: number,
   endRow: number,
@@ -427,6 +452,8 @@ function buildAutoFormulaTemplateRows(
       '',
       buildAutoSkuFormula(rowNum, sep, ifFn),
       buildUploadPhotoFormula(rowNum, sep, ifFn),
+      buildCategorySkuFormula(rowNum, sep, ifFn),
+      '',
     ]);
   }
   return extraRows;
@@ -471,7 +498,7 @@ async function ensureFormulasHaveNoError(
     const useIf = hVal.includes('#NAME') || iVal.includes('#NAME') ? altIfFn : ifFn;
 
     const fixHK: Array<Array<string>> = [];
-    const fixOP: Array<Array<string>> = [];
+    const fixOQ: Array<Array<string>> = [];
     for (let rowNum = 2; rowNum <= lastRow; rowNum += 1) {
       const it = items[rowNum - 2];
       fixHK.push([
@@ -482,9 +509,10 @@ async function ensureFormulasHaveNoError(
         buildStockValueFormula(rowNum, useSep, useIf),
         buildRevenueFormula(rowNum, useSep, useIf),
       ]);
-      fixOP.push([
+      fixOQ.push([
         it?.sku ? it.sku : buildAutoSkuFormula(rowNum, useSep, useIf),
         buildUploadPhotoFormula(rowNum, useSep, useIf),
+        buildCategorySkuFormula(rowNum, useSep, useIf),
       ]);
     }
 
@@ -499,7 +527,7 @@ async function ensureFormulasHaveNoError(
           valueInputOption: 'USER_ENTERED',
           data: [
             { range: `'${INVENTORY_TAB_NAME}'!H2:K${lastRow}`, values: fixHK },
-            { range: `'${INVENTORY_TAB_NAME}'!O2:P${lastRow}`, values: fixOP },
+            { range: `'${INVENTORY_TAB_NAME}'!O2:Q${lastRow}`, values: fixOQ },
           ],
         }),
       }
@@ -561,12 +589,15 @@ function normalizeItemsWithUniqueIds(rawItems: StoreInventoryItem[]): {
       seenNames.set(nameKey, finalId);
     }
 
+    const normalizedCategory = normalizeCategoryLabel(item.category);
     normalized.push({
       ...item,
       productId: finalId,
       sku: finalSku,
+      categorySku: getCategorySkuCode(normalizedCategory),
+      extraField: typeof item.extraField === 'string' ? item.extraField.trim().slice(0, 240) : '',
       productName: cleanName,
-      category: normalizeCategoryLabel(item.category),
+      category: normalizedCategory,
       imageUrl: normalizeProductImageUrl(item.imageUrl),
     });
   }
@@ -627,6 +658,8 @@ export async function initializeStoreSpreadsheet(
     return {
       productId: numId,
       sku: saved?.sku || `ELS-${numId}`,
+      categorySku: saved?.categorySku || getCategorySkuCode(saved?.category || p.categoryLabelEs),
+      extraField: saved?.extraField || '',
       productName: saved?.productName || p.nameEs,
       category: saved?.category || p.categoryLabelEs,
       variantLabel: saved?.variantLabel || p.variants.map((v) => v.labelEs).join(' / '),
@@ -680,6 +713,8 @@ export async function initializeStoreSpreadsheet(
       normalizeProductImageUrl(it.imageUrl),
       it.sku || `ELS-${it.productId}`,
       buildUploadPhotoFormula(rowNum, sep, ifFn),
+      buildCategorySkuFormula(rowNum, sep, ifFn),
+      (it.extraField || '').trim().slice(0, 240),
     ];
   });
 
@@ -726,7 +761,7 @@ export async function initializeStoreSpreadsheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:P300`)}:clear`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:R300`)}:clear`,
     accessToken,
     { method: 'POST' }
   );
@@ -749,7 +784,7 @@ export async function initializeStoreSpreadsheet(
       body: JSON.stringify({
         valueInputOption: 'USER_ENTERED',
         data: [
-          { range: `'${INVENTORY_TAB_NAME}'!A1:P${inventoryValues.length}`, values: inventoryValues },
+          { range: `'${INVENTORY_TAB_NAME}'!A1:R${inventoryValues.length}`, values: inventoryValues },
           { range: `'${ORDERS_TAB_NAME}'!A1:Q${ordersValues.length}`, values: ordersValues },
         ],
       }),
@@ -835,7 +870,7 @@ export async function readInventoryFromSheet(
   const res = (await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A2:P300`)}?valueRenderOption=UNFORMATTED_VALUE`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A2:R300`)}?valueRenderOption=UNFORMATTED_VALUE`,
     accessToken
   )) as { values?: unknown[][] };
 
@@ -861,6 +896,8 @@ export async function readInventoryFromSheet(
     const rawRevCell = String(row[10] ?? '').trim();
     const rawSkuCell = String(row[14] ?? '').trim();
     const rawUploadLinkCell = String(row[15] ?? '').trim();
+    const rawCategorySkuCell = String(row[16] ?? '').trim();
+    const extraField = row[17] !== undefined ? String(row[17]).trim().slice(0, 240) : '';
 
     if (
       !rawAvailCell ||
@@ -868,7 +905,8 @@ export async function readInventoryFromSheet(
       !rawStockValCell ||
       !rawRevCell ||
       !rawSkuCell ||
-      !rawUploadLinkCell
+      !rawUploadLinkCell ||
+      !rawCategorySkuCell
     ) {
       missingFormulasCount += 1;
     }
@@ -888,10 +926,13 @@ export async function readInventoryFromSheet(
     const description = row[12] !== undefined ? String(row[12]).trim().slice(0, 1000) : '';
     const imageUrl = row[13] !== undefined ? normalizeProductImageUrl(String(row[13])) : '';
     const sku = rawSkuCell.slice(0, 40);
+    const categorySku = (rawCategorySkuCell || getCategorySkuCode(category)).slice(0, 40);
 
     rawItems.push({
       productId: rawId,
       sku,
+      categorySku,
+      extraField,
       productName,
       category,
       variantLabel,
@@ -950,6 +991,8 @@ export async function writeInventoryToSheet(
       normalizeProductImageUrl(it.imageUrl),
       it.sku || `ELS-${it.productId}`,
       buildUploadPhotoFormula(rowNum, sep, ifFn),
+      buildCategorySkuFormula(rowNum, sep, ifFn),
+      (it.extraField || '').trim().slice(0, 240),
     ];
   });
 
@@ -968,7 +1011,7 @@ export async function writeInventoryToSheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:P300`)}:clear`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:R300`)}:clear`,
     accessToken,
     { method: 'POST' }
   );
@@ -976,7 +1019,7 @@ export async function writeInventoryToSheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:P${values.length}`)}?valueInputOption=USER_ENTERED`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:R${values.length}`)}?valueInputOption=USER_ENTERED`,
     accessToken,
     {
       method: 'PUT',
@@ -1166,6 +1209,8 @@ function completarFormulasFila(sheet, row) {
   }
   // Columna P: link directo para subir o cambiar la foto del producto en la web
   sheet.getRange(row, 16).setFormula('=SI(A' + row + '="";"";"${STORE_UPLOAD_PHOTO_BASE_URL}"&A' + row + ')');
+  // Columna Q: SKU Categoría automático según columna C
+  sheet.getRange(row, 17).setFormula('=SI(A' + row + '="";"";SI(C' + row + '="Libros";"CAT-LIB";SI(C' + row + '="Vestuario";"CAT-VES";SI(C' + row + '="Papelería";"CAT-PAP";"CAT-HOG"))))');
 }
 
 function aplicarValidacionesInventario(sheet) {
@@ -1203,12 +1248,12 @@ function sincronizarTodoAhora() {
     const idVal = String(sheet.getRange(r, 1).getValue() || '').trim();
     const nameVal = String(sheet.getRange(r, 2).getValue() || '').trim();
     if (!idVal && !nameVal) continue;
-    if (!sheet.getRange(r, 8).getFormula() || !sheet.getRange(r, 15).getValue() || !sheet.getRange(r, 16).getFormula()) {
+    if (!sheet.getRange(r, 8).getFormula() || !sheet.getRange(r, 15).getValue() || !sheet.getRange(r, 16).getFormula() || !sheet.getRange(r, 17).getFormula()) {
       completarFormulasFila(sheet, r);
     }
   }
   SpreadsheetApp.flush();
-  const rows = sheet.getRange(2, 1, lastRow - 1, 16).getValues();
+  const rows = sheet.getRange(2, 1, lastRow - 1, 18).getValues();
   const res = UrlFetchApp.fetch(WEBHOOK_URL, {
     method: 'post',
     contentType: 'application/json',
@@ -1226,9 +1271,10 @@ function alEditarInventario(e) {
   if (sheet.getName() !== INVENTARIO_TAB) return;
   const startRow = Math.max(2, e.range.getRow());
   const numRows = e.range.getNumRows();
-  // Ignora cambios solo en columnas de fórmula (H-K), fecha (L) o link de subida (P)
+  // Ignora cambios solo en columnas de fórmula (H-K), fecha (L), link de subida (P) o SKU Categoría (Q).
+  // La Columna R (Campo Extra) SÍ se sincroniza automáticamente.
   const col = e.range.getColumn();
-  if ((col >= 8 && col <= 12) || col === 16) return;
+  if ((col >= 8 && col <= 12) || col === 16 || col === 17) return;
   for (let r = startRow; r < startRow + numRows; r++) {
     completarFormulasFila(sheet, r);
   }
