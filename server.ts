@@ -2601,17 +2601,14 @@ async function startServer() {
     }
   });
 
-  // Admin: sync stock from Google Sheets into MySQL (and auto-publish Sheet-added products with images)
-  app.post('/api/store/admin/sync-inventory', async (req, res) => {
-    const adminCheck = await verifyStoreAdminGoogleToken(req);
-    if (!adminCheck.ok) {
-      return res.status(adminCheck.status).json({ error: adminCheck.error });
-    }
-    const rawItems = req.body?.items;
-    if (!Array.isArray(rawItems) || rawItems.length === 0) {
-      return res.status(400).json({ error: 'No se recibieron productos válidos para sincronizar.' });
-    }
-
+  async function upsertSyncedInventoryItems(
+    rawItems: unknown[],
+    actorEmail: string,
+    preserveWebSales: boolean
+  ): Promise<
+    | { ok: false; status: number; error: string }
+    | { ok: true; persistedToDb: boolean; count: number; items: MemoryInventoryItem[] }
+  > {
     const sanitized: MemoryInventoryItem[] = [];
     const usedIds = new Set<string>();
     const usedSkus = new Set<string>();
@@ -2666,7 +2663,7 @@ async function startServer() {
     }
 
     if (sanitized.length === 0) {
-      return res.status(400).json({ error: 'Ningún producto válido para actualizar.' });
+      return { ok: false, status: 400, error: 'Ningún producto válido para actualizar.' };
     }
 
     // Update in-memory preview state (deduplicating migrated slugs by name for non-base products)
@@ -2684,7 +2681,24 @@ async function startServer() {
       }
     }
     for (const item of sanitized) {
-      memoryStoreInventory.set(item.productId, item);
+      const prevMem = memoryStoreInventory.get(item.productId);
+      const finalSold = preserveWebSales
+        ? Math.max(item.stockSold, prevMem?.stockSold ?? 0)
+        : item.stockSold;
+      const finalAvail = Math.max(0, item.stockInitial - finalSold);
+      const finalStatus: 'PRODUCTO_DISPONIBLE' | 'AGOTADO' | 'EN_ENVIO' =
+        finalAvail <= 0
+          ? 'AGOTADO'
+          : item.productStatus === 'EN_ENVIO'
+          ? 'EN_ENVIO'
+          : 'PRODUCTO_DISPONIBLE';
+      const mergedItem: MemoryInventoryItem = {
+        ...item,
+        stockSold: finalSold,
+        stockAvailable: finalAvail,
+        productStatus: finalStatus,
+      };
+      memoryStoreInventory.set(item.productId, mergedItem);
       if (!BASE_PRODUCT_ID_SET.has(item.productId)) {
         const existing = memoryCustomProducts.get(item.productId);
         const catSlug = normalizeCategorySlug(item.category);
@@ -2712,9 +2726,8 @@ async function startServer() {
       try {
         const pool = await getReadyDbPool();
         if (pool) {
-          // Load existing non-base records to preserve image/subtitle/description & deduplicate migrated slugs
           const [existingInvRows] = await pool.execute<RowDataPacket[]>(
-            `SELECT product_id, product_name, image_url, product_description FROM store_inventory`
+            `SELECT product_id, product_name, image_url, product_description, stock_sold FROM store_inventory`
           );
           const [existingCustomRows] = await pool.execute<RowDataPacket[]>(
             `SELECT product_id, name_es, subtitle_es, description_es, image_url FROM store_custom_products`
@@ -2725,19 +2738,22 @@ async function startServer() {
             existingCustomById.set(String(row.product_id), row);
             existingCustomByName.set(String(row.name_es || '').trim().toLowerCase(), row);
           }
+          const existingInvById = new Map<string, RowDataPacket>();
           const existingInvByName = new Map<string, RowDataPacket>();
           for (const row of existingInvRows) {
+            existingInvById.set(String(row.product_id), row);
             existingInvByName.set(String(row.product_name || '').trim().toLowerCase(), row);
           }
 
           for (const item of sanitized) {
-            // If an old non-numeric slug exists for the same base product or custom product name, remove the duplicate slug
             const baseSlug = Object.entries(BASE_PRODUCT_NUMERIC_IDS).find(([, num]) => num === item.productId)?.[0];
             if (baseSlug) {
               await pool.execute(`DELETE FROM store_inventory WHERE product_id = ?`, [baseSlug]);
             }
 
-            const existingInvSameName = existingInvByName.get(item.productName.toLowerCase());
+            const existingInvMatch =
+              existingInvById.get(item.productId) ||
+              existingInvByName.get(item.productName.toLowerCase());
             const existingCustomMatch =
               existingCustomById.get(item.productId) ||
               existingCustomByName.get(item.productName.toLowerCase());
@@ -2755,23 +2771,36 @@ async function startServer() {
             }
             if (
               !BASE_PRODUCT_ID_SET.has(item.productId) &&
-              existingInvSameName &&
-              String(existingInvSameName.product_id) !== item.productId
+              existingInvMatch &&
+              String(existingInvMatch.product_id) !== item.productId
             ) {
-              const oldInvPid = String(existingInvSameName.product_id);
+              const oldInvPid = String(existingInvMatch.product_id);
               if (!syncedIdSet.has(oldInvPid) && !BASE_PRODUCT_ID_SET.has(oldInvPid)) {
                 await pool.execute(`DELETE FROM store_inventory WHERE product_id = ?`, [oldInvPid]);
               }
             }
 
+            const dbSold = existingInvMatch ? Number(existingInvMatch.stock_sold || 0) : 0;
+            const finalSold = preserveWebSales ? Math.max(item.stockSold, dbSold) : item.stockSold;
+            const finalAvail = Math.max(0, item.stockInitial - finalSold);
+            const finalStatus: 'PRODUCTO_DISPONIBLE' | 'AGOTADO' | 'EN_ENVIO' =
+              finalAvail <= 0
+                ? 'AGOTADO'
+                : item.productStatus === 'EN_ENVIO'
+                ? 'EN_ENVIO'
+                : 'PRODUCTO_DISPONIBLE';
+            item.stockSold = finalSold;
+            item.stockAvailable = finalAvail;
+            item.productStatus = finalStatus;
+
             const preservedImg =
               item.imageUrl ||
               (existingCustomMatch ? sanitizeProductImageUrl(existingCustomMatch.image_url) : '') ||
-              (existingInvSameName ? sanitizeProductImageUrl(existingInvSameName.image_url) : '');
+              (existingInvMatch ? sanitizeProductImageUrl(existingInvMatch.image_url) : '');
             const preservedDesc =
               item.description ||
               (existingCustomMatch ? String(existingCustomMatch.description_es || '').trim() : '') ||
-              (existingInvSameName ? String(existingInvSameName.product_description || '').trim() : '');
+              (existingInvMatch ? String(existingInvMatch.product_description || '').trim() : '');
 
             await pool.execute(
               `INSERT INTO store_inventory
@@ -2798,14 +2827,13 @@ async function startServer() {
                 preservedDesc,
                 preservedImg,
                 item.stockInitial,
-                item.stockSold,
-                item.stockAvailable,
+                finalSold,
+                finalAvail,
                 item.unitPriceCOP,
-                item.productStatus,
+                finalStatus,
               ]
             );
 
-            // Auto-publish ANY non-base product (including ones added directly in Google Sheets!) into store_custom_products
             if (!BASE_PRODUCT_ID_SET.has(item.productId)) {
               const catSlug = normalizeCategorySlug(item.category);
               const variants = parseVariantsList(item.variantLabel);
@@ -2839,20 +2867,160 @@ async function startServer() {
                   JSON.stringify(variants),
                   item.unitPriceCOP,
                   preservedImg,
-                  adminCheck.email || 'google-sheets-sync',
+                  actorEmail,
                 ]
               );
             }
           }
-          return res.json({ synced: true, persistedToDb: true, count: sanitized.length, items: sanitized });
+          return { ok: true, persistedToDb: true, count: sanitized.length, items: sanitized };
         }
       } catch (err) {
         console.error('Sync inventory DB error:', err instanceof Error ? err.message : err);
-        return res.status(500).json({ error: 'No se pudo guardar el inventario en MySQL.' });
+        return { ok: false, status: 500, error: 'No se pudo guardar el inventario en MySQL.' };
       }
     }
 
-    return res.json({ synced: true, persistedToDb: false, count: sanitized.length, items: sanitized });
+    return { ok: true, persistedToDb: false, count: sanitized.length, items: sanitized };
+  }
+
+  function mapRawSheetRowsToItems(rows: unknown[]): Array<Record<string, unknown>> {
+    const out: Array<Record<string, unknown>> = [];
+    const parseNum = (val: unknown) => {
+      if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, Math.round(val));
+      const raw = String(val ?? '');
+      if (raw.startsWith('#')) return 0;
+      const n = Number(raw.replace(/[^0-9-]/g, ''));
+      return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+    };
+    for (const row of rows) {
+      if (!Array.isArray(row)) continue;
+      const rawId = String(row[0] ?? '').trim();
+      const rawName = String(row[1] ?? '').trim();
+      if (!rawId && !rawName) continue;
+      if (rawId.toUpperCase() === 'TOTALES' || rawName.toUpperCase() === 'TOTALES') continue;
+      const stockInitial = parseNum(row[5]);
+      const stockSold = parseNum(row[6]);
+      const availCell = String(row[7] ?? '').trim();
+      const stockAvailable =
+        availCell !== '' && !availCell.startsWith('#')
+          ? parseNum(row[7])
+          : Math.max(0, stockInitial - stockSold);
+      const rawStatus = String(row[8] ?? '').toLowerCase();
+      const productStatus =
+        stockAvailable <= 0 || rawStatus.includes('agotado')
+          ? 'AGOTADO'
+          : rawStatus.includes('env')
+          ? 'EN_ENVIO'
+          : 'PRODUCTO_DISPONIBLE';
+      out.push({
+        productId: rawId,
+        productName: rawName || rawId,
+        category: String(row[2] ?? '').trim() || 'Hogar',
+        variantLabel: String(row[3] ?? '').trim() || 'Estándar',
+        unitPriceCOP: parseNum(row[4]),
+        stockInitial,
+        stockSold,
+        stockAvailable,
+        productStatus,
+        description: row[12] !== undefined ? String(row[12]).trim().slice(0, 1000) : '',
+        imageUrl: row[13] !== undefined ? String(row[13]).trim().slice(0, 500) : '',
+        sku: row[14] !== undefined ? String(row[14]).trim().slice(0, 60) : '',
+      });
+    }
+    return out;
+  }
+
+  // Admin: sync stock from Google Sheets into MySQL (and auto-publish Sheet-added products with images)
+  app.post('/api/store/admin/sync-inventory', async (req, res) => {
+    const adminCheck = await verifyStoreAdminGoogleToken(req);
+    if (!adminCheck.ok) {
+      return res.status(adminCheck.status).json({ error: adminCheck.error });
+    }
+    const rawItems = req.body?.items;
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      return res.status(400).json({ error: 'No se recibieron productos válidos para sincronizar.' });
+    }
+    const result = await upsertSyncedInventoryItems(
+      rawItems,
+      adminCheck.email || 'google-sheets-sync',
+      false
+    );
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({
+      synced: true,
+      persistedToDb: result.persistedToDb,
+      count: result.count,
+      items: result.items,
+    });
+  });
+
+  // Private real-time webhook called automatically by Google Apps Script on every Sheet edit
+  app.post('/api/store/webhook/sheets-sync', async (req, res) => {
+    const ipKey = `sheets-webhook:${req.ip || 'unknown'}`;
+    if (!checkAuthRateLimit(ipKey, 60, 15 * 60 * 1000)) {
+      return res.status(429).json({ error: 'Demasiadas solicitudes de sincronización.' });
+    }
+    const expectedSecret = (process.env.SHEETS_WEBHOOK_SECRET || '').trim();
+    if (expectedSecret.length < 16) {
+      return res.status(503).json({
+        error: 'Falta configurar SHEETS_WEBHOOK_SECRET (mínimo 16 caracteres) en Hostinger.',
+      });
+    }
+    const headerSecret = (req.get('x-sheets-webhook-secret') || '').trim();
+    const bearerSecret = extractGoogleBearerToken(req);
+    const bodySecret = typeof req.body?.secret === 'string' ? req.body.secret.trim() : '';
+    const providedSecret = headerSecret || bearerSecret || bodySecret;
+
+    const a = Buffer.from(providedSecret);
+    const b = Buffer.from(expectedSecret);
+    if (!providedSecret || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(401).json({ error: 'Clave de sincronización inválida.' });
+    }
+
+    const rawItems = Array.isArray(req.body?.items)
+      ? req.body.items
+      : Array.isArray(req.body?.rows)
+      ? mapRawSheetRowsToItems(req.body.rows)
+      : [];
+
+    if (rawItems.length === 0) {
+      return res.status(400).json({ error: 'No se recibieron filas válidas de Google Sheets.' });
+    }
+
+    const result = await upsertSyncedInventoryItems(rawItems, 'apps-script-webhook', true);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({
+      synced: true,
+      persistedToDb: result.persistedToDb,
+      count: result.count,
+      items: result.items.map((it) => ({
+        productId: it.productId,
+        sku: it.sku,
+        stockSold: it.stockSold,
+        stockAvailable: it.stockAvailable,
+      })),
+    });
+  });
+
+  // Admin: check whether the automatic Google Sheets webhook secret is configured in Hostinger
+  app.get('/api/store/admin/webhook-status', async (req, res) => {
+    const adminCheck = await verifyStoreAdminGoogleToken(req);
+    if (!adminCheck.ok) {
+      return res.status(adminCheck.status).json({ error: adminCheck.error });
+    }
+    const configured = (process.env.SHEETS_WEBHOOK_SECRET || '').trim().length >= 16;
+    const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    const host = (req.get('x-forwarded-host') || req.get('host') || 'nuevapagweb.enellugarsantisimo.com')
+      .split(',')[0]
+      .trim();
+    return res.json({
+      configured,
+      webhookUrl: `${proto}://${host}/api/store/webhook/sheets-sync`,
+    });
   });
 
   // Public custom products list (merged with static catalog on storefront)

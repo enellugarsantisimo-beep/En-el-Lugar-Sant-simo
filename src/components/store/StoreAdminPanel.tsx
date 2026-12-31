@@ -18,6 +18,9 @@ import {
   Plus,
   Trash2,
   Image as ImageIcon,
+  Zap,
+  Copy,
+  Check,
 } from 'lucide-react';
 import type {
   FulfillmentStatus,
@@ -44,6 +47,7 @@ import {
   INVENTORY_TAB_NAME,
   NUMERIC_TO_BASE_PRODUCT_ID,
   ORDERS_TAB_NAME,
+  buildAppsScriptAutoSyncCode,
   initializeStoreSpreadsheet,
   normalizeProductImageUrl,
   readInventoryFromSheet,
@@ -151,7 +155,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
     return window.location.href;
   }, []);
 
-  const [activeTab, setActiveTab] = useState<'inventory' | 'add-product' | 'orders'>('inventory');
+  const [activeTab, setActiveTab] = useState<'inventory' | 'add-product' | 'orders' | 'autosync'>('inventory');
+  const [webhookStatus, setWebhookStatus] = useState<{ configured: boolean; webhookUrl: string }>({
+    configured: false,
+    webhookUrl: 'https://nuevapagweb.enellugarsantisimo.com/api/store/webhook/sheets-sync',
+  });
+  const [copiedScript, setCopiedScript] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [generatedKey, setGeneratedKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [sheetTitle, setSheetTitle] = useState<string>('Stock actualizado En el Lugar Santísimo');
@@ -310,6 +321,24 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
       try {
         // Verify admin orders access first so non-admin Google accounts cannot even read/sync
         await loadOrdersFromBackend(token);
+        // Check automatic webhook configuration status in Hostinger
+        try {
+          const whRes = await fetch(`${API_BASE}/api/store/admin/webhook-status`, {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: 'no-store',
+          });
+          if (whRes.ok) {
+            const whData = (await whRes.json()) as { configured?: boolean; webhookUrl?: string };
+            setWebhookStatus({
+              configured: Boolean(whData.configured),
+              webhookUrl:
+                whData.webhookUrl ||
+                'https://nuevapagweb.enellugarsantisimo.com/api/store/webhook/sheets-sync',
+            });
+          }
+        } catch {
+          // Non-fatal status check
+        }
         // Remember this verified admin browser via HttpOnly cookie for 30 days
         void rememberStoreAdminDevice(token).then((ok) => {
           if (ok) onAdminRecognized?.();
@@ -408,6 +437,11 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
               `Se normalizaron ${result.assignedIdsCount} ID(s) numéricos únicos.`
             );
           }
+          if (result.missingFormulasCount > 0) {
+            notes.push(
+              `Detectamos ${result.missingFormulasCount} fila(s) nueva(s) sin fórmulas/SKU en Google Sheets (ya se publicaron en la Tienda).`
+            );
+          }
           if (result.duplicateWarnings.length > 0) {
             notes.push(result.duplicateWarnings.join(' '));
           }
@@ -416,8 +450,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
             setFeedback({
               type: 'info',
               text: `${notes.join(' ')} ${t(
-                'Pulsa "Guardar en Sheets y sincronizar Tienda" para actualizar Google Sheets con fórmulas sin errores (;), IDs únicos, SKUs y enlaces de imagen.',
-                'Click "Save to Sheets & sync Store" to update Google Sheets with clean formulas, unique IDs, SKUs, and image links.'
+                'Pulsa "Guardar en Sheets y sincronizar Tienda" para completar sus fórmulas/SKU y dejar el autocompletado activo hasta la fila 200.',
+                'Click "Save to Sheets & sync Store" to complete their formulas/SKUs and enable auto-formulas down to row 200.'
               )}`,
             });
           } else {
@@ -1265,6 +1299,18 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                       {t('Pedidos y Guías', 'Orders & Tracking')} ({orders.length})
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('autosync')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                      activeTab === 'autosync'
+                        ? 'bg-[#306692] text-white'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-[#f0f6fd]'
+                    }`}
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>{t('Auto-sync en vivo', 'Live Auto-sync')}</span>
+                  </button>
                 </div>
 
                 <button
@@ -1730,6 +1776,107 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                     </button>
                   </div>
                 </form>
+              )}
+
+              {/* AUTO-SYNC LIVE (PRIVATE APPS SCRIPT WEBHOOK) */}
+              {activeTab === 'autosync' && (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm sm:text-base font-bold font-display text-slate-900">
+                        {t('Sincronización automática instantánea (Google Sheets privado)', 'Instant private Google Sheets auto-sync')}
+                      </h3>
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                          webhookStatus.configured
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-amber-100 text-amber-900'
+                        }`}
+                      >
+                        {webhookStatus.configured
+                          ? t('Clave lista en Hostinger', 'Key configured on Hostinger')
+                          : t('Falta SHEETS_WEBHOOK_SECRET en Hostinger', 'Needs SHEETS_WEBHOOK_SECRET on Hostinger')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {t(
+                        'Tu hoja sigue siendo 100% privada (protege los datos de clientes en Pedidos_Envios). Con este script gratuito de Google Sheets, cada vez que agregues o edites un producto (como Chaqueta), Google Sheets completa solo las fórmulas con ";" y publica el cambio en tu página web en 2 segundos.',
+                        'Your sheet stays 100% private (protecting customer info in Pedidos_Envios). With this free Google Apps Script, every new/edited row fills its formulas automatically and pushes directly to the live Store in ~2 seconds.'
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+                    <p className="text-xs font-bold text-slate-900">
+                      {t('Paso 1: Genera una clave secreta y agrégala en Hostinger como SHEETS_WEBHOOK_SECRET', 'Step 1: Generate a secret key and add it in Hostinger as SHEETS_WEBHOOK_SECRET')}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const bytes = new Uint8Array(24);
+                          window.crypto.getRandomValues(bytes);
+                          const hex = Array.from(bytes)
+                            .map((b) => b.toString(16).padStart(2, '0'))
+                            .join('');
+                          setGeneratedKey(hex);
+                          setCopiedKey(false);
+                        }}
+                        className="px-3.5 py-2 rounded-lg bg-[#306692] hover:bg-[#245075] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {t('Generar clave segura', 'Generate secure key')}
+                      </button>
+                      {generatedKey && (
+                        <>
+                          <code className="px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-mono text-slate-800 break-all">
+                            {generatedKey}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(generatedKey);
+                              setCopiedKey(true);
+                              window.setTimeout(() => setCopiedKey(false), 2000);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            {copiedKey ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedKey ? t('Copiada', 'Copied') : t('Copiar clave', 'Copy key')}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-900">
+                        {t('Paso 2: En Google Sheets ve a Extensiones → Apps Script y pega este código', 'Step 2: In Google Sheets go to Extensions → Apps Script and paste this code')}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const code = buildAppsScriptAutoSyncCode(webhookStatus.webhookUrl, INVENTORY_TAB_NAME);
+                          void navigator.clipboard.writeText(code);
+                          setCopiedScript(true);
+                          window.setTimeout(() => setCopiedScript(false), 2200);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#f0f6fd] border border-[#306692]/25 text-xs font-semibold text-[#306692] hover:bg-[#e1edf9] cursor-pointer"
+                      >
+                        {copiedScript ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedScript ? t('Código copiado', 'Code copied') : t('Copiar código Apps Script', 'Copy Apps Script code')}</span>
+                      </button>
+                    </div>
+                    <pre className="p-3 rounded-lg bg-slate-950 text-slate-100 text-[11px] font-mono overflow-x-auto max-h-60 leading-relaxed">
+                      {buildAppsScriptAutoSyncCode(webhookStatus.webhookUrl, INVENTORY_TAB_NAME)}
+                    </pre>
+                    <ol className="list-decimal pl-5 space-y-1 text-xs text-slate-600">
+                      <li>{t('Reemplaza PEGA_AQUI_TU_SHEETS_WEBHOOK_SECRET por la misma clave que guardaste en Hostinger.', 'Replace PEGA_AQUI_TU_SHEETS_WEBHOOK_SECRET with the same key saved in Hostinger.')}</li>
+                      <li>{t('Pulsa Guardar y ejecuta una vez la función "sincronizarTodoAhora" (autoriza permisos cuando Google te lo pida).', 'Save and run "sincronizarTodoAhora" once (grant permissions when prompted).')}</li>
+                      <li>{t('En el menú izquierdo (reloj Activadores), añade un activador: función "alEditarInventario", evento "Al editar". ¡Listo! Desde ese instante todo cambio en Sheets se publica solo.', 'In Triggers (clock icon), add trigger: function "alEditarInventario", event "On edit". Done! Every edit now syncs automatically.')}</li>
+                    </ol>
+                  </div>
+                </div>
               )}
 
               {/* ORDERS & INTERRAPIDÍSIMO TAB */}

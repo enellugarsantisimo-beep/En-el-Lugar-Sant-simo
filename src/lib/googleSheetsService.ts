@@ -199,6 +199,8 @@ export async function getSpreadsheetMetadata(
   };
 }
 
+const AUTO_FORMULA_LAST_ROW = 200;
+
 function getFormulaSyntax(locale: string): { sep: string; ifFn: string; altIfFn: string } {
   const norm = (locale || 'es_CO').toLowerCase();
   const isEnglish = norm.startsWith('en');
@@ -209,18 +211,60 @@ function getFormulaSyntax(locale: string): { sep: string; ifFn: string; altIfFn:
   return { sep: ';', ifFn: 'SI', altIfFn: 'IF' };
 }
 
-function buildMaxFormula(rowNum: number, sep: string): string {
-  return `=MAX(0${sep}F${rowNum}-G${rowNum})`;
+function buildMaxFormula(rowNum: number, sep: string, ifFn: string): string {
+  return `=${ifFn}(B${rowNum}=""${sep}""${sep}MAX(0${sep}F${rowNum}-G${rowNum}))`;
 }
 
 function buildStatusFormula(rowNum: number, sep: string, ifFn: string): string {
-  return `=${ifFn}(H${rowNum}>0${sep}"Producto disponible"${sep}"Agotado")`;
+  return `=${ifFn}(B${rowNum}=""${sep}""${sep}${ifFn}(H${rowNum}>0${sep}"Producto disponible"${sep}"Agotado"))`;
+}
+
+function buildStockValueFormula(rowNum: number, sep: string, ifFn: string): string {
+  return `=${ifFn}(B${rowNum}=""${sep}""${sep}H${rowNum}*E${rowNum})`;
+}
+
+function buildRevenueFormula(rowNum: number, sep: string, ifFn: string): string {
+  return `=${ifFn}(B${rowNum}=""${sep}""${sep}G${rowNum}*E${rowNum})`;
+}
+
+function buildAutoSkuFormula(rowNum: number, sep: string, ifFn: string): string {
+  return `=${ifFn}(A${rowNum}=""${sep}""${sep}"ELS-"&A${rowNum})`;
+}
+
+function buildAutoFormulaTemplateRows(
+  startRow: number,
+  endRow: number,
+  sep: string,
+  ifFn: string
+): Array<Array<string | number>> {
+  const extraRows: Array<Array<string | number>> = [];
+  for (let rowNum = startRow; rowNum <= endRow; rowNum += 1) {
+    extraRows.push([
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      buildMaxFormula(rowNum, sep, ifFn),
+      buildStatusFormula(rowNum, sep, ifFn),
+      buildStockValueFormula(rowNum, sep, ifFn),
+      buildRevenueFormula(rowNum, sep, ifFn),
+      '',
+      '',
+      '',
+      buildAutoSkuFormula(rowNum, sep, ifFn),
+    ]);
+  }
+  return extraRows;
 }
 
 /**
  * After writing formulas to Inventario, checks cell H2 & I2.
- * If Google Sheets returned #NAME? or #ERROR! on column I (e.g. account uses English
- * function names with ";" separator), automatically rewrites column I using the alternate syntax.
+ * If Google Sheets returned #NAME? or #ERROR! (e.g. account uses English
+ * function names with ";" separator), automatically rewrites formula columns
+ * across rows 2..AUTO_FORMULA_LAST_ROW using the alternate syntax.
  */
 async function ensureFormulasHaveNoError(
   accessToken: string,
@@ -239,41 +283,52 @@ async function ensureFormulasHaveNoError(
     const row2 = check.values?.[0] || [];
     const hVal = String(row2[0] ?? '').toUpperCase();
     const iVal = String(row2[1] ?? '').toUpperCase();
-    const { sep, altIfFn } = getFormulaSyntax(locale);
+    const { sep, ifFn, altIfFn } = getFormulaSyntax(locale);
     const otherSep = sep === ';' ? ',' : ';';
+    const lastRow = Math.max(AUTO_FORMULA_LAST_ROW, items.length + 1);
 
-    if (hVal.includes('#ERROR')) {
-      const fixH = items.map((_, idx) => [buildMaxFormula(idx + 2, otherSep)]);
-      await sheetsFetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-          spreadsheetId
-        )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!H2:H${items.length + 1}`)}?valueInputOption=USER_ENTERED`,
-        accessToken,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ values: fixH }),
-        }
-      );
-    }
+    const needsFix =
+      hVal.includes('#ERROR') ||
+      hVal.includes('#NAME') ||
+      iVal.includes('#NAME') ||
+      iVal.includes('#ERROR');
 
-    if (iVal.includes('#NAME') || iVal.includes('#ERROR')) {
-      const statusSep = hVal.includes('#ERROR') ? otherSep : sep;
-      const fixI = items.map((it, idx) => [
-        it.productStatus === 'EN_ENVIO'
+    if (!needsFix) return;
+
+    const useSep = hVal.includes('#ERROR') ? otherSep : sep;
+    const useIf = hVal.includes('#NAME') || iVal.includes('#NAME') ? altIfFn : ifFn;
+
+    const fixHK: Array<Array<string>> = [];
+    const fixO: Array<Array<string>> = [];
+    for (let rowNum = 2; rowNum <= lastRow; rowNum += 1) {
+      const it = items[rowNum - 2];
+      fixHK.push([
+        buildMaxFormula(rowNum, useSep, useIf),
+        it && it.productStatus === 'EN_ENVIO'
           ? 'En envío'
-          : buildStatusFormula(idx + 2, statusSep, altIfFn),
+          : buildStatusFormula(rowNum, useSep, useIf),
+        buildStockValueFormula(rowNum, useSep, useIf),
+        buildRevenueFormula(rowNum, useSep, useIf),
       ]);
-      await sheetsFetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-          spreadsheetId
-        )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!I2:I${items.length + 1}`)}?valueInputOption=USER_ENTERED`,
-        accessToken,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ values: fixI }),
-        }
-      );
+      fixO.push([it?.sku ? it.sku : buildAutoSkuFormula(rowNum, useSep, useIf)]);
     }
+
+    await sheetsFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: [
+            { range: `'${INVENTORY_TAB_NAME}'!H2:K${lastRow}`, values: fixHK },
+            { range: `'${INVENTORY_TAB_NAME}'!O2:O${lastRow}`, values: fixO },
+          ],
+        }),
+      }
+    );
   } catch {
     // Non-fatal verification check
   }
@@ -438,12 +493,12 @@ export async function initializeStoreSpreadsheet(
       Math.max(0, Math.round(it.unitPriceCOP)),
       Math.max(0, Math.round(it.stockInitial)),
       Math.max(0, Math.round(it.stockSold)),
-      buildMaxFormula(rowNum, sep),
+      buildMaxFormula(rowNum, sep, ifFn),
       it.productStatus === 'EN_ENVIO'
         ? 'En envío'
         : buildStatusFormula(rowNum, sep, ifFn),
-      `=H${rowNum}*E${rowNum}`,
-      `=G${rowNum}*E${rowNum}`,
+      buildStockValueFormula(rowNum, sep, ifFn),
+      buildRevenueFormula(rowNum, sep, ifFn),
       nowLabel,
       (it.description || '').trim().slice(0, 1000),
       normalizeProductImageUrl(it.imageUrl),
@@ -451,8 +506,20 @@ export async function initializeStoreSpreadsheet(
     ];
   });
 
+  // Pre-install blank-guarded auto-formulas so new rows typed in Sheets calculate immediately
+  const templateRows = buildAutoFormulaTemplateRows(
+    inventoryRows.length + 2,
+    Math.max(AUTO_FORMULA_LAST_ROW, inventoryRows.length + 1),
+    sep,
+    ifFn
+  );
+
   // NO TOTALES row
-  const inventoryValues: Array<Array<string | number>> = [INVENTORY_HEADERS, ...inventoryRows];
+  const inventoryValues: Array<Array<string | number>> = [
+    INVENTORY_HEADERS,
+    ...inventoryRows,
+    ...templateRows,
+  ];
 
   const orderRows = buildOrderSheetRows(existingOrders);
   // NO TOTALES row
@@ -570,6 +637,7 @@ export async function readInventoryFromSheet(
   items: StoreInventoryItem[];
   needsInit: boolean;
   assignedIdsCount: number;
+  missingFormulasCount: number;
   duplicateWarnings: string[];
 }> {
   const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
@@ -581,6 +649,7 @@ export async function readInventoryFromSheet(
       items: [],
       needsInit: true,
       assignedIdsCount: 0,
+      missingFormulasCount: 0,
       duplicateWarnings: [],
     };
   }
@@ -594,10 +663,11 @@ export async function readInventoryFromSheet(
 
   const rows = res.values || [];
   const rawItems: StoreInventoryItem[] = [];
+  let missingFormulasCount = 0;
   for (const row of rows) {
     const rawId = String(row[0] ?? '').trim();
     const rawName = String(row[1] ?? '').trim();
-    // Skip blank rows and any legacy TOTALES row
+    // Skip blank rows (including pre-installed empty formula rows) and any legacy TOTALES row
     if (!rawId && !rawName) continue;
     if (rawId.toUpperCase() === 'TOTALES' || rawName.toUpperCase() === 'TOTALES') continue;
 
@@ -607,12 +677,21 @@ export async function readInventoryFromSheet(
     const unitPriceCOP = parseCOPNumber(row[4]);
     const stockInitial = parseCOPNumber(row[5]);
     const stockSold = parseCOPNumber(row[6]);
-    const rawAvailCell = String(row[7] ?? '');
+    const rawAvailCell = String(row[7] ?? '').trim();
+    const rawStatusCell = String(row[8] ?? '').trim();
+    const rawStockValCell = String(row[9] ?? '').trim();
+    const rawRevCell = String(row[10] ?? '').trim();
+    const rawSkuCell = String(row[14] ?? '').trim();
+
+    if (!rawAvailCell || !rawStatusCell || !rawStockValCell || !rawRevCell || !rawSkuCell) {
+      missingFormulasCount += 1;
+    }
+
     const stockAvailable =
       rawAvailCell !== '' && !rawAvailCell.startsWith('#')
         ? parseCOPNumber(row[7])
         : Math.max(0, stockInitial - stockSold);
-    const rawStatus = String(row[8] ?? '').toLowerCase();
+    const rawStatus = rawStatusCell.toLowerCase();
     const productStatus: StoreStockStatus =
       stockAvailable <= 0 || rawStatus.includes('agotado')
         ? 'AGOTADO'
@@ -622,7 +701,7 @@ export async function readInventoryFromSheet(
     const updatedAt = row[11] ? String(row[11]) : undefined;
     const description = row[12] !== undefined ? String(row[12]).trim().slice(0, 1000) : '';
     const imageUrl = row[13] !== undefined ? normalizeProductImageUrl(String(row[13])) : '';
-    const sku = row[14] !== undefined ? String(row[14]).trim().slice(0, 40) : '';
+    const sku = rawSkuCell.slice(0, 40);
 
     rawItems.push({
       productId: rawId,
@@ -649,6 +728,7 @@ export async function readInventoryFromSheet(
     items: normalized,
     needsInit: false,
     assignedIdsCount,
+    missingFormulasCount,
     duplicateWarnings,
   };
 }
@@ -673,12 +753,12 @@ export async function writeInventoryToSheet(
       Math.max(0, Math.round(it.unitPriceCOP)),
       Math.max(0, Math.round(it.stockInitial)),
       Math.max(0, Math.round(it.stockSold)),
-      buildMaxFormula(rowNum, sep),
+      buildMaxFormula(rowNum, sep, ifFn),
       it.productStatus === 'EN_ENVIO'
         ? 'En envío'
         : buildStatusFormula(rowNum, sep, ifFn),
-      `=H${rowNum}*E${rowNum}`,
-      `=G${rowNum}*E${rowNum}`,
+      buildStockValueFormula(rowNum, sep, ifFn),
+      buildRevenueFormula(rowNum, sep, ifFn),
       nowLabel,
       (it.description || '').trim().slice(0, 1000),
       normalizeProductImageUrl(it.imageUrl),
@@ -686,8 +766,16 @@ export async function writeInventoryToSheet(
     ];
   });
 
+  // Pre-install blank-guarded auto-formulas down to row 200 for future products typed directly in Sheets
+  const templateRows = buildAutoFormulaTemplateRows(
+    rows.length + 2,
+    Math.max(AUTO_FORMULA_LAST_ROW, rows.length + 1),
+    sep,
+    ifFn
+  );
+
   // NO TOTALES row
-  const values: Array<Array<string | number>> = [INVENTORY_HEADERS, ...rows];
+  const values: Array<Array<string | number>> = [INVENTORY_HEADERS, ...rows, ...templateRows];
 
   // Clear old rows (including any legacy TOTALES row) first
   await sheetsFetch(
@@ -797,3 +885,77 @@ export async function readOrdersFromSheet(
   }
   return updates;
 }
+
+export function buildAppsScriptAutoSyncCode(
+  webhookUrl: string,
+  tabName = INVENTORY_TAB_NAME
+): string {
+  return `// Auto-sincronización privada: Google Sheets -> Tienda En el Lugar Santísimo
+// 1. Pega tu clave secreta (la misma de SHEETS_WEBHOOK_SECRET en Hostinger) abajo:
+const WEBHOOK_URL = '${webhookUrl}';
+const WEBHOOK_SECRET = 'PEGA_AQUI_TU_SHEETS_WEBHOOK_SECRET';
+const INVENTARIO_TAB = '${tabName}';
+
+function completarFormulasFila(sheet, row) {
+  if (row < 2) return;
+  const prodId = String(sheet.getRange(row, 1).getValue() || '').trim();
+  const prodName = String(sheet.getRange(row, 2).getValue() || '').trim();
+  if (!prodId && !prodName) return;
+
+  // Vendidos vacío -> 0
+  if (sheet.getRange(row, 7).getValue() === '') {
+    sheet.getRange(row, 7).setValue(0);
+  }
+  // Fórmulas en español con ";" (sin errores #ERROR!)
+  sheet.getRange(row, 8).setFormula('=SI(B' + row + '="";"";MAX(0;F' + row + '-G' + row + '))');
+  sheet.getRange(row, 9).setFormula('=SI(B' + row + '="";"";SI(H' + row + '>0;"Producto disponible";"Agotado"))');
+  sheet.getRange(row, 10).setFormula('=SI(B' + row + '="";"";H' + row + '*E' + row + ')');
+  sheet.getRange(row, 11).setFormula('=SI(B' + row + '="";"";G' + row + '*E' + row + ')');
+  const nowStr = Utilities.formatDate(new Date(), 'America/Bogota', 'yyyy-MM-dd HH:mm');
+  sheet.getRange(row, 12).setValue(nowStr);
+  if (prodId && !String(sheet.getRange(row, 15).getValue() || '').trim()) {
+    sheet.getRange(row, 15).setValue('ELS-' + prodId);
+  }
+}
+
+function sincronizarTodoAhora() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(INVENTARIO_TAB);
+  if (!sheet) return;
+  const lastRow = Math.min(200, Math.max(2, sheet.getLastRow()));
+  for (let r = 2; r <= lastRow; r++) {
+    const idVal = String(sheet.getRange(r, 1).getValue() || '').trim();
+    const nameVal = String(sheet.getRange(r, 2).getValue() || '').trim();
+    if (!idVal && !nameVal) continue;
+    if (!sheet.getRange(r, 8).getFormula() || !sheet.getRange(r, 15).getValue()) {
+      completarFormulasFila(sheet, r);
+    }
+  }
+  SpreadsheetApp.flush();
+  const rows = sheet.getRange(2, 1, lastRow - 1, 15).getValues();
+  const res = UrlFetchApp.fetch(WEBHOOK_URL, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'x-sheets-webhook-secret': WEBHOOK_SECRET },
+    payload: JSON.stringify({ rows: rows }),
+    muteHttpExceptions: true,
+  });
+  Logger.log('Sync status ' + res.getResponseCode() + ': ' + res.getContentText());
+}
+
+// Instala un activador "Al editar" apuntando a alEditarInventario
+function alEditarInventario(e) {
+  if (!e || !e.range) return;
+  const sheet = e.range.getSheet();
+  if (sheet.getName() !== INVENTARIO_TAB) return;
+  const startRow = Math.max(2, e.range.getRow());
+  const numRows = e.range.getNumRows();
+  // Ignora cambios solo en columnas de fórmula (H-K) o fecha (L)
+  if (e.range.getColumn() >= 8 && e.range.getColumn() <= 12) return;
+  for (let r = startRow; r < startRow + numRows; r++) {
+    completarFormulasFila(sheet, r);
+  }
+  sincronizarTodoAhora();
+}`;
+}
+
