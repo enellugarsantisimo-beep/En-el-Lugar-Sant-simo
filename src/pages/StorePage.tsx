@@ -516,13 +516,16 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
                       product.imageBackdropClass ?? 'bg-[#f1f4f7]'
                     } ${product.imageFit === 'contain' ? 'p-5' : ''}`}
                   >
-                    {product.image && !failedImages[product.id] ? (
+                    {product.image && !failedImages[`${product.id}::${product.image}`] ? (
                       <img
                         src={product.image}
                         alt={lang === 'es' ? product.imageAltEs : product.imageAltEn}
                         referrerPolicy="no-referrer"
                         onError={() =>
-                          setFailedImages((prev) => ({ ...prev, [product.id]: true }))
+                          setFailedImages((prev) => ({
+                            ...prev,
+                            [`${product.id}::${product.image}`]: true,
+                          }))
                         }
                         className={`w-full h-full transition-transform duration-300 group-hover:scale-[1.03] ${
                           product.imageFit === 'contain'

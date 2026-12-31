@@ -857,10 +857,12 @@ async function getReadyDbPool(): Promise<Pool | null> {
       await dbPool!.query(`
         CREATE TABLE IF NOT EXISTS store_inventory (
           product_id VARCHAR(80) NOT NULL PRIMARY KEY,
+          sku VARCHAR(60) NOT NULL DEFAULT '',
           product_name VARCHAR(160) NOT NULL,
           category VARCHAR(80) NOT NULL DEFAULT '',
           variant_label VARCHAR(160) NOT NULL DEFAULT '',
           product_description TEXT NULL,
+          image_url VARCHAR(500) NOT NULL DEFAULT '',
           stock_initial INT UNSIGNED NOT NULL DEFAULT 0,
           stock_sold INT UNSIGNED NOT NULL DEFAULT 0,
           stock_available INT UNSIGNED NOT NULL DEFAULT 0,
@@ -869,18 +871,26 @@ async function getReadyDbPool(): Promise<Pool | null> {
           updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
-      // Idempotent migration for existing Hostinger tables lacking product_description
-      const [invDescCol] = await dbPool!.query<RowDataPacket[]>(
+      // Idempotent migrations for existing Hostinger tables
+      const [invColsRows] = await dbPool!.query<RowDataPacket[]>(
         `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
-         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'store_inventory' AND COLUMN_NAME = 'product_description'`
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'store_inventory'`
       );
-      if (!Array.isArray(invDescCol) || invDescCol.length === 0) {
+      const existingInvCols = new Set(invColsRows.map((r) => String(r.COLUMN_NAME)));
+      if (!existingInvCols.has('product_description')) {
         await dbPool!.query(`ALTER TABLE store_inventory ADD COLUMN product_description TEXT NULL AFTER variant_label`);
       }
-      // Custom products added by admin directly from the Store panel
+      if (!existingInvCols.has('image_url')) {
+        await dbPool!.query(`ALTER TABLE store_inventory ADD COLUMN image_url VARCHAR(500) NOT NULL DEFAULT '' AFTER product_description`);
+      }
+      if (!existingInvCols.has('sku')) {
+        await dbPool!.query(`ALTER TABLE store_inventory ADD COLUMN sku VARCHAR(60) NOT NULL DEFAULT '' AFTER product_id`);
+      }
+      // Custom products added by admin directly from the Store panel or Google Sheets
       await dbPool!.query(`
         CREATE TABLE IF NOT EXISTS store_custom_products (
           product_id VARCHAR(80) NOT NULL PRIMARY KEY,
+          sku VARCHAR(60) NOT NULL DEFAULT '',
           name_es VARCHAR(160) NOT NULL,
           name_en VARCHAR(160) NOT NULL,
           category VARCHAR(40) NOT NULL DEFAULT 'hogar',
@@ -894,6 +904,14 @@ async function getReadyDbPool(): Promise<Pool | null> {
           updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
+      const [customColsRows] = await dbPool!.query<RowDataPacket[]>(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'store_custom_products'`
+      );
+      const existingCustomCols = new Set(customColsRows.map((r) => String(r.COLUMN_NAME)));
+      if (!existingCustomCols.has('sku')) {
+        await dbPool!.query(`ALTER TABLE store_custom_products ADD COLUMN sku VARCHAR(60) NOT NULL DEFAULT '' AFTER product_id`);
+      }
       await dbPool!.query(`
         CREATE TABLE IF NOT EXISTS user_donations (
           id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -2175,10 +2193,12 @@ async function startServer() {
   // In-memory store fallback when MySQL is unavailable (e.g. AI Studio preview before Hostinger deploy)
   interface MemoryInventoryItem {
     productId: string;
+    sku?: string;
     productName: string;
     category: string;
     variantLabel: string;
     description?: string;
+    imageUrl?: string;
     stockInitial: number;
     stockSold: number;
     stockAvailable: number;
@@ -2188,6 +2208,7 @@ async function startServer() {
   }
   interface MemoryCustomProduct {
     productId: string;
+    sku?: string;
     nameEs: string;
     nameEn: string;
     category: 'libros' | 'hogar' | 'vestuario' | 'papeleria';
@@ -2202,6 +2223,16 @@ async function startServer() {
   const memoryCustomProducts = new Map<string, MemoryCustomProduct>();
   const memoryStoreOrders: Array<Record<string, unknown>> = [];
   const STORE_SPREADSHEET_ID = (process.env.GOOGLE_SHEETS_SPREADSHEET_ID || '1-wnc9Pr6aV5Q0ctrcFdQQOgAsFWL_NGrPH6BBkJHw6s').trim();
+  const BASE_PRODUCT_NUMERIC_IDS: Record<string, string> = {
+    'libro-salvavidas': '1001',
+    'mugs-salvavidas': '1002',
+    'camiseta-salvavidas': '1003',
+    'libreta-devocional': '1004',
+  };
+  const BASE_PRODUCT_ID_SET = new Set([
+    ...Object.keys(BASE_PRODUCT_NUMERIC_IDS),
+    ...Object.values(BASE_PRODUCT_NUMERIC_IDS),
+  ]);
   const ALLOWED_STORE_CATEGORIES = new Set(['libros', 'hogar', 'vestuario', 'papeleria']);
   const CATEGORY_LABELS_MAP: Record<string, { es: string; en: string }> = {
     libros: { es: 'Libros', en: 'Books' },
@@ -2209,11 +2240,47 @@ async function startServer() {
     vestuario: { es: 'Vestuario', en: 'Apparel' },
     papeleria: { es: 'Papelería', en: 'Stationery' },
   };
+  function normalizeCategorySlug(raw: unknown): 'libros' | 'hogar' | 'vestuario' | 'papeleria' {
+    const norm = String(raw || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (norm.includes('libr')) return 'libros';
+    if (norm.includes('vest') || norm.includes('ropa') || norm.includes('camis') || norm.includes('gorr')) return 'vestuario';
+    if (norm.includes('papel') || norm.includes('cuadern') || norm.includes('libret')) return 'papeleria';
+    return 'hogar';
+  }
+  function parseVariantsList(rawText: string): Array<{ id: string; labelEs: string; labelEn: string }> {
+    const labels = rawText
+      ? rawText
+          .split('/')
+          .map((v) => v.trim().slice(0, 60))
+          .filter(Boolean)
+          .slice(0, 10)
+      : ['Estándar'];
+    const safeLabels = labels.length > 0 ? labels : ['Estándar'];
+    return safeLabels.map((label, idx) => ({
+      id: `${label.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-') || 'opt'}-${idx + 1}`,
+      labelEs: label,
+      labelEn: label,
+    }));
+  }
   function sanitizeProductImageUrl(raw: unknown): string {
     if (typeof raw !== 'string') return '';
-    const trimmed = raw.trim().slice(0, 500);
+    let trimmed = raw.trim().slice(0, 500);
     if (!trimmed) return '';
+    const imageFormulaMatch = trimmed.match(/^=\s*IMAGE\s*\(\s*["']([^"']+)["']/i);
+    if (imageFormulaMatch?.[1]) trimmed = imageFormulaMatch[1].trim();
     if (trimmed.startsWith('/assets/') && !trimmed.includes('..')) return trimmed;
+    const driveFileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+    if (driveFileMatch?.[1]) {
+      return `https://lh3.googleusercontent.com/d/${driveFileMatch[1]}`;
+    }
+    const driveOpenMatch = trimmed.match(/drive\.google\.com\/(?:open|uc)\?(?:[^#]*&)?id=([a-zA-Z0-9_-]+)/i);
+    if (driveOpenMatch?.[1]) {
+      return `https://lh3.googleusercontent.com/d/${driveOpenMatch[1]}`;
+    }
     try {
       const parsed = new URL(trimmed);
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
@@ -2222,16 +2289,40 @@ async function startServer() {
     }
     return '';
   }
-  function slugifyProductId(name: string): string {
-    const base = name
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 48);
-    const suffix = crypto.randomBytes(2).toString('hex');
-    return `${base || 'producto'}-${suffix}`;
+  function getNextNumericProductId(existingIds: Iterable<string>): string {
+    const used = new Set<string>(Object.values(BASE_PRODUCT_NUMERIC_IDS));
+    let maxNum = 1004;
+    for (const id of existingIds) {
+      const clean = String(id || '').trim();
+      if (!clean) continue;
+      used.add(clean);
+      if (/^\d{1,9}$/.test(clean)) {
+        const n = Number(clean);
+        if (Number.isFinite(n) && n >= 1000 && n < 100000 && n > maxNum) {
+          maxNum = n;
+        }
+      }
+    }
+    let candidate = maxNum + 1;
+    while (used.has(String(candidate))) {
+      candidate += 1;
+    }
+    return String(candidate);
+  }
+  function makeUniqueSkuServer(numericId: string, rawSku: unknown, usedSkus: Set<string>): string {
+    const cleaned = String(rawSku || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 60);
+    if (cleaned && cleaned !== numericId && !usedSkus.has(cleaned)) {
+      usedSkus.add(cleaned);
+      return cleaned;
+    }
+    let candidate = `ELS-${numericId}`;
+    let counter = 2;
+    while (usedSkus.has(candidate) || candidate === numericId) {
+      candidate = `ELS-${numericId}-${counter}`;
+      counter += 1;
+    }
+    usedSkus.add(candidate);
+    return candidate;
   }
   const ALLOWED_FULFILLMENT_STATUSES = new Set([
     'PREPARANDO',
@@ -2472,8 +2563,8 @@ async function startServer() {
         const pool = await getReadyDbPool();
         if (pool) {
           const [rows] = await pool.execute<RowDataPacket[]>(
-            `SELECT product_id, product_name, category, variant_label, product_description,
-                    stock_initial, stock_sold, stock_available, unit_price_cop,
+            `SELECT product_id, sku, product_name, category, variant_label, product_description,
+                    image_url, stock_initial, stock_sold, stock_available, unit_price_cop,
                     product_status, updated_at
              FROM store_inventory
              ORDER BY product_name ASC`
@@ -2483,10 +2574,12 @@ async function startServer() {
             spreadsheetId: STORE_SPREADSHEET_ID,
             items: rows.map((r) => ({
               productId: String(r.product_id),
+              sku: r.sku ? String(r.sku) : '',
               productName: String(r.product_name),
               category: String(r.category || ''),
               variantLabel: String(r.variant_label || ''),
               description: r.product_description ? String(r.product_description) : '',
+              imageUrl: r.image_url ? sanitizeProductImageUrl(String(r.image_url)) : '',
               stockInitial: Number(r.stock_initial || 0),
               stockSold: Number(r.stock_sold || 0),
               stockAvailable: Number(r.stock_available || 0),
@@ -2508,7 +2601,7 @@ async function startServer() {
     }
   });
 
-  // Admin: sync stock from Google Sheets into MySQL (and in-memory preview store)
+  // Admin: sync stock from Google Sheets into MySQL (and auto-publish Sheet-added products with images)
   app.post('/api/store/admin/sync-inventory', async (req, res) => {
     const adminCheck = await verifyStoreAdminGoogleToken(req);
     if (!adminCheck.ok) {
@@ -2520,16 +2613,29 @@ async function startServer() {
     }
 
     const sanitized: MemoryInventoryItem[] = [];
+    const usedIds = new Set<string>();
+    const usedSkus = new Set<string>();
     const nowIso = new Date().toISOString();
-    for (const raw of rawItems.slice(0, 100)) {
+    for (const raw of rawItems.slice(0, 200)) {
       if (!raw || typeof raw !== 'object') continue;
       const obj = raw as Record<string, unknown>;
-      const productId = typeof obj.productId === 'string' ? obj.productId.trim().slice(0, 80) : '';
-      if (!productId || !/^[a-zA-Z0-9_-]{2,80}$/.test(productId)) continue;
-      const productName = typeof obj.productName === 'string' ? obj.productName.trim().slice(0, 160) : productId;
-      const category = typeof obj.category === 'string' ? obj.category.trim().slice(0, 80) : '';
-      const variantLabel = typeof obj.variantLabel === 'string' ? obj.variantLabel.trim().slice(0, 160) : '';
+      const rawPid = typeof obj.productId === 'string' ? obj.productId.trim().slice(0, 80) : '';
+      const rawName = typeof obj.productName === 'string' ? obj.productName.trim().slice(0, 160) : '';
+      if (!rawPid && !rawName) continue;
+      if (rawPid.toUpperCase() === 'TOTALES' || rawName.toUpperCase() === 'TOTALES') continue;
+
+      let productId = BASE_PRODUCT_NUMERIC_IDS[rawPid] || rawPid;
+      if (!productId || !/^[a-zA-Z0-9_-]{1,80}$/.test(productId) || usedIds.has(productId)) {
+        productId = getNextNumericProductId(usedIds);
+      }
+      usedIds.add(productId);
+
+      const sku = makeUniqueSkuServer(productId, obj.sku, usedSkus);
+      const productName = rawName || productId;
+      const category = typeof obj.category === 'string' ? obj.category.trim().slice(0, 80) : 'Hogar';
+      const variantLabel = typeof obj.variantLabel === 'string' ? obj.variantLabel.trim().slice(0, 160) : 'Estándar';
       const description = typeof obj.description === 'string' ? obj.description.trim().slice(0, 1000) : '';
+      const imageUrl = sanitizeProductImageUrl(obj.imageUrl);
       const stockInitial = Math.max(0, Math.min(100000, Math.round(Number(obj.stockInitial) || 0)));
       const stockSold = Math.max(0, Math.min(100000, Math.round(Number(obj.stockSold) || 0)));
       const stockAvailable = Math.max(0, stockInitial - stockSold);
@@ -2544,10 +2650,12 @@ async function startServer() {
 
       sanitized.push({
         productId,
+        sku,
         productName,
         category,
         variantLabel,
         description,
+        imageUrl,
         stockInitial,
         stockSold,
         stockAvailable,
@@ -2561,17 +2669,42 @@ async function startServer() {
       return res.status(400).json({ error: 'Ningún producto válido para actualizar.' });
     }
 
-    memoryStoreInventory.clear();
+    // Update in-memory preview state (deduplicating migrated slugs by name for non-base products)
+    const syncedIdSet = new Set(sanitized.map((it) => it.productId));
+    for (const [oldId, oldItem] of Array.from(memoryStoreInventory.entries())) {
+      if (BASE_PRODUCT_ID_SET.has(oldId)) continue;
+      if (!syncedIdSet.has(oldId)) {
+        const replaced = sanitized.some(
+          (s) => s.productName.toLowerCase() === oldItem.productName.toLowerCase()
+        );
+        if (replaced) {
+          memoryStoreInventory.delete(oldId);
+          memoryCustomProducts.delete(oldId);
+        }
+      }
+    }
     for (const item of sanitized) {
       memoryStoreInventory.set(item.productId, item);
-      const custom = memoryCustomProducts.get(item.productId);
-      if (custom) {
-        if (item.productName) {
-          custom.nameEs = item.productName;
-          custom.nameEn = item.productName;
-        }
-        if (item.unitPriceCOP >= 1500) custom.priceCOP = item.unitPriceCOP;
-        if (item.description) custom.descriptionEs = item.description;
+      if (!BASE_PRODUCT_ID_SET.has(item.productId)) {
+        const existing = memoryCustomProducts.get(item.productId);
+        const catSlug = normalizeCategorySlug(item.category);
+        const variants = parseVariantsList(item.variantLabel);
+        memoryCustomProducts.set(item.productId, {
+          productId: item.productId,
+          sku: item.sku,
+          nameEs: item.productName,
+          nameEn: item.productName,
+          category: catSlug,
+          subtitleEs: existing?.subtitleEs || 'Producto oficial',
+          descriptionEs:
+            item.description ||
+            existing?.descriptionEs ||
+            `Producto oficial ${item.productName} de la Tienda En el Lugar Santísimo.`,
+          variants,
+          priceCOP: item.unitPriceCOP >= 1500 ? item.unitPriceCOP : existing?.priceCOP || item.unitPriceCOP,
+          imageUrl: item.imageUrl || existing?.imageUrl || '',
+          createdAt: existing?.createdAt || nowIso,
+        });
       }
     }
 
@@ -2579,16 +2712,78 @@ async function startServer() {
       try {
         const pool = await getReadyDbPool();
         if (pool) {
+          // Load existing non-base records to preserve image/subtitle/description & deduplicate migrated slugs
+          const [existingInvRows] = await pool.execute<RowDataPacket[]>(
+            `SELECT product_id, product_name, image_url, product_description FROM store_inventory`
+          );
+          const [existingCustomRows] = await pool.execute<RowDataPacket[]>(
+            `SELECT product_id, name_es, subtitle_es, description_es, image_url FROM store_custom_products`
+          );
+          const existingCustomById = new Map<string, RowDataPacket>();
+          const existingCustomByName = new Map<string, RowDataPacket>();
+          for (const row of existingCustomRows) {
+            existingCustomById.set(String(row.product_id), row);
+            existingCustomByName.set(String(row.name_es || '').trim().toLowerCase(), row);
+          }
+          const existingInvByName = new Map<string, RowDataPacket>();
+          for (const row of existingInvRows) {
+            existingInvByName.set(String(row.product_name || '').trim().toLowerCase(), row);
+          }
+
           for (const item of sanitized) {
+            // If an old non-numeric slug exists for the same base product or custom product name, remove the duplicate slug
+            const baseSlug = Object.entries(BASE_PRODUCT_NUMERIC_IDS).find(([, num]) => num === item.productId)?.[0];
+            if (baseSlug) {
+              await pool.execute(`DELETE FROM store_inventory WHERE product_id = ?`, [baseSlug]);
+            }
+
+            const existingInvSameName = existingInvByName.get(item.productName.toLowerCase());
+            const existingCustomMatch =
+              existingCustomById.get(item.productId) ||
+              existingCustomByName.get(item.productName.toLowerCase());
+
+            if (
+              !BASE_PRODUCT_ID_SET.has(item.productId) &&
+              existingCustomMatch &&
+              String(existingCustomMatch.product_id) !== item.productId
+            ) {
+              const oldPid = String(existingCustomMatch.product_id);
+              if (!syncedIdSet.has(oldPid) && !BASE_PRODUCT_ID_SET.has(oldPid)) {
+                await pool.execute(`DELETE FROM store_custom_products WHERE product_id = ?`, [oldPid]);
+                await pool.execute(`DELETE FROM store_inventory WHERE product_id = ?`, [oldPid]);
+              }
+            }
+            if (
+              !BASE_PRODUCT_ID_SET.has(item.productId) &&
+              existingInvSameName &&
+              String(existingInvSameName.product_id) !== item.productId
+            ) {
+              const oldInvPid = String(existingInvSameName.product_id);
+              if (!syncedIdSet.has(oldInvPid) && !BASE_PRODUCT_ID_SET.has(oldInvPid)) {
+                await pool.execute(`DELETE FROM store_inventory WHERE product_id = ?`, [oldInvPid]);
+              }
+            }
+
+            const preservedImg =
+              item.imageUrl ||
+              (existingCustomMatch ? sanitizeProductImageUrl(existingCustomMatch.image_url) : '') ||
+              (existingInvSameName ? sanitizeProductImageUrl(existingInvSameName.image_url) : '');
+            const preservedDesc =
+              item.description ||
+              (existingCustomMatch ? String(existingCustomMatch.description_es || '').trim() : '') ||
+              (existingInvSameName ? String(existingInvSameName.product_description || '').trim() : '');
+
             await pool.execute(
               `INSERT INTO store_inventory
-                (product_id, product_name, category, variant_label, product_description, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (product_id, sku, product_name, category, variant_label, product_description, image_url, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON DUPLICATE KEY UPDATE
+                 sku = VALUES(sku),
                  product_name = VALUES(product_name),
                  category = VALUES(category),
                  variant_label = VALUES(variant_label),
                  product_description = IF(VALUES(product_description) <> '', VALUES(product_description), product_description),
+                 image_url = IF(VALUES(image_url) <> '', VALUES(image_url), image_url),
                  stock_initial = VALUES(stock_initial),
                  stock_sold = VALUES(stock_sold),
                  stock_available = VALUES(stock_available),
@@ -2596,10 +2791,12 @@ async function startServer() {
                  product_status = VALUES(product_status)`,
               [
                 item.productId,
+                item.sku || `ELS-${item.productId}`,
                 item.productName,
                 item.category,
                 item.variantLabel,
-                item.description || '',
+                preservedDesc,
+                preservedImg,
                 item.stockInitial,
                 item.stockSold,
                 item.stockAvailable,
@@ -2607,20 +2804,43 @@ async function startServer() {
                 item.productStatus,
               ]
             );
-            // Keep custom products table synchronized when admin edits name, price, or description
-            if (item.description) {
+
+            // Auto-publish ANY non-base product (including ones added directly in Google Sheets!) into store_custom_products
+            if (!BASE_PRODUCT_ID_SET.has(item.productId)) {
+              const catSlug = normalizeCategorySlug(item.category);
+              const variants = parseVariantsList(item.variantLabel);
+              const subtitleEs = existingCustomMatch
+                ? String(existingCustomMatch.subtitle_es || '').trim() || 'Producto oficial'
+                : 'Producto oficial';
+              const finalDesc =
+                preservedDesc || `Producto oficial ${item.productName} de la Tienda En el Lugar Santísimo.`;
+
               await pool.execute(
-                `UPDATE store_custom_products
-                 SET name_es = ?, name_en = ?, price_cop = IF(? >= 1500, ?, price_cop), description_es = ?
-                 WHERE product_id = ?`,
-                [item.productName, item.productName, item.unitPriceCOP, item.unitPriceCOP, item.description, item.productId]
-              );
-            } else {
-              await pool.execute(
-                `UPDATE store_custom_products
-                 SET name_es = ?, name_en = ?, price_cop = IF(? >= 1500, ?, price_cop)
-                 WHERE product_id = ?`,
-                [item.productName, item.productName, item.unitPriceCOP, item.unitPriceCOP, item.productId]
+                `INSERT INTO store_custom_products
+                  (product_id, sku, name_es, name_en, category, subtitle_es, description_es, variants_json, price_cop, image_url, created_by)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                   sku = VALUES(sku),
+                   name_es = VALUES(name_es),
+                   name_en = VALUES(name_en),
+                   category = VALUES(category),
+                   description_es = IF(VALUES(description_es) <> '', VALUES(description_es), description_es),
+                   variants_json = VALUES(variants_json),
+                   price_cop = IF(VALUES(price_cop) >= 1500, VALUES(price_cop), price_cop),
+                   image_url = IF(VALUES(image_url) <> '', VALUES(image_url), image_url)`,
+                [
+                  item.productId,
+                  item.sku || `ELS-${item.productId}`,
+                  item.productName,
+                  item.productName,
+                  catSlug,
+                  subtitleEs,
+                  finalDesc,
+                  JSON.stringify(variants),
+                  item.unitPriceCOP,
+                  preservedImg,
+                  adminCheck.email || 'google-sheets-sync',
+                ]
               );
             }
           }
@@ -2642,7 +2862,7 @@ async function startServer() {
         const pool = await getReadyDbPool();
         if (pool) {
           const [rows] = await pool.execute<RowDataPacket[]>(
-            `SELECT product_id, name_es, name_en, category, subtitle_es, description_es,
+            `SELECT product_id, sku, name_es, name_en, category, subtitle_es, description_es,
                     variants_json, price_cop, image_url, created_at
              FROM store_custom_products
              ORDER BY created_at DESC`
@@ -2661,6 +2881,7 @@ async function startServer() {
               }
               return {
                 productId: String(r.product_id),
+                sku: r.sku ? String(r.sku) : '',
                 nameEs: String(r.name_es),
                 nameEn: String(r.name_en || r.name_es),
                 category: ALLOWED_STORE_CATEGORIES.has(String(r.category))
@@ -2670,7 +2891,7 @@ async function startServer() {
                 descriptionEs: String(r.description_es || ''),
                 variants,
                 priceCOP: Number(r.price_cop || 0),
-                imageUrl: String(r.image_url || ''),
+                imageUrl: sanitizeProductImageUrl(String(r.image_url || '')),
                 createdAt: r.created_at,
               };
             }),
@@ -2723,26 +2944,44 @@ async function startServer() {
         ? (rawStatus as 'PRODUCTO_DISPONIBLE' | 'AGOTADO' | 'EN_ENVIO')
         : 'PRODUCTO_DISPONIBLE';
     const rawVariantsText: string = typeof body.variantsText === 'string' ? body.variantsText.trim() : '';
-    const variantLabels: string[] = rawVariantsText
-      ? rawVariantsText
-          .split('/')
-          .map((v: string) => v.trim().slice(0, 60))
-          .filter(Boolean)
-          .slice(0, 10)
-      : ['Estándar'];
-    const variants = variantLabels.map((label: string, idx: number) => ({
-      id: `${label.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'opt'}-${idx + 1}`,
-      labelEs: label,
-      labelEn: label,
-    }));
+    const variants = parseVariantsList(rawVariantsText);
     const imageUrl = sanitizeProductImageUrl(body.imageUrl);
-    const productId = slugifyProductId(nameEs);
+    const existingIdsForNext: string[] = [
+      ...Array.from(memoryStoreInventory.keys()),
+      ...Array.from(memoryCustomProducts.keys()),
+    ];
+    const usedSkus = new Set<string>();
+    for (const item of memoryStoreInventory.values()) {
+      if (item.sku) usedSkus.add(item.sku.toUpperCase());
+    }
+    if (getDbConfig()) {
+      try {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          const [invIds] = await pool.execute<RowDataPacket[]>(`SELECT product_id, sku FROM store_inventory`);
+          for (const r of invIds) {
+            existingIdsForNext.push(String(r.product_id));
+            if (r.sku) usedSkus.add(String(r.sku).toUpperCase());
+          }
+          const [custIds] = await pool.execute<RowDataPacket[]>(`SELECT product_id, sku FROM store_custom_products`);
+          for (const r of custIds) {
+            existingIdsForNext.push(String(r.product_id));
+            if (r.sku) usedSkus.add(String(r.sku).toUpperCase());
+          }
+        }
+      } catch {
+        // Fallback to in-memory IDs
+      }
+    }
+    const productId = getNextNumericProductId(existingIdsForNext);
+    const sku = makeUniqueSkuServer(productId, body.sku, usedSkus);
     const nowIso = new Date().toISOString();
     const categoryLabelEs = CATEGORY_LABELS_MAP[category]?.es || 'Hogar';
     const variantLabel = variants.map((v: { labelEs: string }) => v.labelEs).join(' / ');
 
     const newProduct: MemoryCustomProduct = {
       productId,
+      sku,
       nameEs,
       nameEn: nameEs,
       category,
@@ -2756,10 +2995,12 @@ async function startServer() {
 
     const newInvItem: MemoryInventoryItem = {
       productId,
+      sku,
       productName: nameEs,
       category: categoryLabelEs,
       variantLabel,
       description: descriptionEs,
+      imageUrl,
       stockInitial,
       stockSold: 0,
       stockAvailable: stockInitial,
@@ -2777,10 +3018,11 @@ async function startServer() {
         if (pool) {
           await pool.execute(
             `INSERT INTO store_custom_products
-              (product_id, name_es, name_en, category, subtitle_es, description_es, variants_json, price_cop, image_url, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              (product_id, sku, name_es, name_en, category, subtitle_es, description_es, variants_json, price_cop, image_url, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               productId,
+              sku,
               nameEs,
               nameEs,
               category,
@@ -2794,18 +3036,20 @@ async function startServer() {
           );
           await pool.execute(
             `INSERT INTO store_inventory
-              (product_id, product_name, category, variant_label, product_description, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
-             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+              (product_id, sku, product_name, category, variant_label, product_description, image_url, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
              ON DUPLICATE KEY UPDATE
+               sku = VALUES(sku),
                product_name = VALUES(product_name),
                category = VALUES(category),
                variant_label = VALUES(variant_label),
                product_description = VALUES(product_description),
+               image_url = VALUES(image_url),
                stock_initial = VALUES(stock_initial),
                stock_available = VALUES(stock_available),
                unit_price_cop = VALUES(unit_price_cop),
                product_status = VALUES(product_status)`,
-            [productId, nameEs, categoryLabelEs, variantLabel, descriptionEs, stockInitial, stockInitial, priceCOP, productStatus]
+            [productId, sku, nameEs, categoryLabelEs, variantLabel, descriptionEs, imageUrl, stockInitial, stockInitial, priceCOP, productStatus]
           );
           return res.status(201).json({
             created: true,
@@ -2828,14 +3072,14 @@ async function startServer() {
     });
   });
 
-  // Admin: delete a custom product added from Store admin panel
+  // Admin: delete a custom product added from Store admin panel or Google Sheets
   app.delete('/api/store/admin/products/:productId', async (req, res) => {
     const adminCheck = await verifyStoreAdminGoogleToken(req);
     if (!adminCheck.ok) {
       return res.status(adminCheck.status).json({ error: adminCheck.error });
     }
     const productId = String(req.params.productId || '').trim().slice(0, 80);
-    if (!productId || !/^[a-zA-Z0-9_-]{2,80}$/.test(productId)) {
+    if (!productId || !/^[a-zA-Z0-9_-]{1,80}$/.test(productId)) {
       return res.status(400).json({ error: 'ID de producto inválido.' });
     }
 

@@ -17,6 +17,7 @@ import {
   Save,
   Plus,
   Trash2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import type {
   FulfillmentStatus,
@@ -35,13 +36,18 @@ import {
   signOutGoogleSheets,
 } from '../../lib/googleSheetsAuth';
 import {
+  BASE_PRODUCT_NUMERIC_IDS,
   DEFAULT_STOCK_SPREADSHEET_ID,
   DEFAULT_STOCK_SPREADSHEET_URL,
   FULFILLMENT_LABELS,
+  INVENTORY_HEADERS,
   INVENTORY_TAB_NAME,
+  NUMERIC_TO_BASE_PRODUCT_ID,
   ORDERS_TAB_NAME,
   initializeStoreSpreadsheet,
+  normalizeProductImageUrl,
   readInventoryFromSheet,
+  toSheetNumericId,
   writeInventoryToSheet,
   writeOrdersToSheet,
   readOrdersFromSheet,
@@ -90,21 +96,7 @@ const CATEGORY_OPTIONS: Array<{ value: 'libros' | 'hogar' | 'vestuario' | 'papel
   { value: 'papeleria', label: 'Papelería' },
 ];
 
-const SHEET_COLUMNS_PREVIEW = [
-  'ID Producto',
-  'Producto',
-  'Categoría',
-  'Variantes',
-  'Precio Unitario (COP)',
-  'Stock Inicial',
-  'Vendidos',
-  'Stock Disponible (fórmula)',
-  'Estado (fórmula)',
-  'Valor Stock (COP)',
-  'Ingresos Estimados (COP)',
-  'Última Actualización',
-  'Descripción',
-];
+const SHEET_COLUMNS_PREVIEW = INVENTORY_HEADERS;
 
 const GoogleGIcon: React.FC = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" className="shrink-0">
@@ -184,6 +176,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   const [newStatus, setNewStatus] = useState<StoreStockStatus>('PRODUCTO_DISPONIBLE');
   const [newImageUrl, setNewImageUrl] = useState('');
 
+  const [thumbFailed, setThumbFailed] = useState<Record<string, boolean>>({});
   const customIdSet = useMemo(() => new Set(customProductIds), [customProductIds]);
 
   // Preload OAuth Client ID as soon as Store mounts so clicking Sign in with Google stays synchronous
@@ -331,6 +324,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
             if (Array.isArray(invData.items)) {
               for (const dbItem of invData.items) {
                 dbInventoryById.set(dbItem.productId, dbItem);
+                dbInventoryById.set(toSheetNumericId(dbItem.productId), dbItem);
               }
             }
           }
@@ -347,16 +341,25 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           setFeedback({
             type: 'info',
             text: t(
-              `Tu hoja "${result.tabTitle}" todavía está vacía. Pulsa "Cargar productos y fórmulas en Google Sheets" para llenarla automáticamente con todos los productos, valores y fórmulas de tu Tienda.`,
+              `Tu hoja "${result.tabTitle}" todavía está vacía. Pulsa "Cargar productos y fórmulas en Google Sheets" para llenarla automáticamente con todos los productos, imágenes, IDs únicos y fórmulas sin errores (;).`,
               `Your sheet "${result.tabTitle}" is still empty. Click "Load products & formulas into Google Sheets" to populate it automatically.`
             ),
           });
         } else {
-          const catalogById = new Map(allProducts.map((p) => [p.id, p]));
+          const catalogById = new Map<string, (typeof allProducts)[number]>();
+          for (const p of allProducts) {
+            catalogById.set(p.id, p);
+            catalogById.set(toSheetNumericId(p.id), p);
+          }
           let protectedCount = 0;
           const mergedItems: StoreInventoryItem[] = result.items.map((sheetItem) => {
-            const dbItem = dbInventoryById.get(sheetItem.productId);
-            const catItem = catalogById.get(sheetItem.productId);
+            const mappedBase = NUMERIC_TO_BASE_PRODUCT_ID[sheetItem.productId];
+            const dbItem =
+              dbInventoryById.get(sheetItem.productId) ||
+              (mappedBase ? dbInventoryById.get(mappedBase) : undefined);
+            const catItem =
+              catalogById.get(sheetItem.productId) ||
+              (mappedBase ? catalogById.get(mappedBase) : undefined);
             const dbSold = dbItem ? dbItem.stockSold : 0;
             const mergedSold = Math.max(sheetItem.stockSold, dbSold);
             if (dbSold > sheetItem.stockSold) {
@@ -374,9 +377,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
               dbItem?.description?.trim() ||
               catItem?.descriptionEs ||
               '';
+            const mergedImage =
+              normalizeProductImageUrl(sheetItem.imageUrl) ||
+              normalizeProductImageUrl(dbItem?.imageUrl) ||
+              (catItem?.image ? normalizeProductImageUrl(catItem.image) : '');
             return {
               ...sheetItem,
               description: mergedDescription,
+              imageUrl: mergedImage,
               stockSold: mergedSold,
               stockAvailable: mergedAvail,
               productStatus: mergedStatus,
@@ -389,20 +397,35 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
             await syncInventoryToBackend(token, mergedItems);
           }
 
+          const notes: string[] = [];
           if (protectedCount > 0) {
+            notes.push(
+              `Protegimos las ventas reales de la web en ${protectedCount} producto(s).`
+            );
+          }
+          if (result.assignedIdsCount > 0) {
+            notes.push(
+              `Se normalizaron ${result.assignedIdsCount} ID(s) numéricos únicos.`
+            );
+          }
+          if (result.duplicateWarnings.length > 0) {
+            notes.push(result.duplicateWarnings.join(' '));
+          }
+
+          if (notes.length > 0) {
             setFeedback({
               type: 'info',
-              text: t(
-                `Protegimos las ventas reales de la web en ${protectedCount} producto(s) (MySQL tenía más ventas que Google Sheets). Pulsa "Guardar en Google Sheets y sincronizar Tienda" abajo para reflejar esas ventas en tu hoja.`,
-                `Protected real web sales for ${protectedCount} product(s). Click "Save to Google Sheets & sync Store" below to update your Sheet.`
-              ),
+              text: `${notes.join(' ')} ${t(
+                'Pulsa "Guardar en Sheets y sincronizar Tienda" para actualizar Google Sheets con fórmulas sin errores (;), IDs únicos, SKUs y enlaces de imagen.',
+                'Click "Save to Sheets & sync Store" to update Google Sheets with clean formulas, unique IDs, SKUs, and image links.'
+              )}`,
             });
           } else {
             setFeedback({
               type: 'success',
               text: t(
-                `Leído desde Google Sheets y sincronizado con la Tienda (${mergedItems.length} productos, incluyendo nombres, precios y descripciones).`,
-                `Loaded from Google Sheets and synced to the Store (${mergedItems.length} products, including names, prices, and descriptions).`
+                `Leído desde Google Sheets y publicado en la Tienda (${mergedItems.length} productos, incluyendo nuevos productos, imágenes, nombres, precios y descripciones).`,
+                `Loaded from Google Sheets and published to the Store (${mergedItems.length} products, including new products, images, names, prices, and descriptions).`
               ),
             });
           }
@@ -487,7 +510,15 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
 
   const updateRowField = (
     productId: string,
-    field: 'productName' | 'description' | 'stockInitial' | 'stockSold' | 'unitPriceCOP' | 'productStatus',
+    field:
+      | 'productName'
+      | 'description'
+      | 'imageUrl'
+      | 'sku'
+      | 'stockInitial'
+      | 'stockSold'
+      | 'unitPriceCOP'
+      | 'productStatus',
     value: number | string | StoreStockStatus
   ) => {
     setInventoryRows((prev) =>
@@ -500,6 +531,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         }
         if (field === 'description') {
           next.description = String(value).slice(0, 1000);
+          return next;
+        }
+        if (field === 'imageUrl') {
+          next.imageUrl = String(value).slice(0, 500);
+          return next;
+        }
+        if (field === 'sku') {
+          next.sku = String(value).toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 40);
           return next;
         }
         if (field === 'stockInitial') next.stockInitial = Math.max(0, Math.round(Number(value) || 0));
@@ -521,32 +560,15 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
     );
   };
 
-  const totals = useMemo(() => {
-    let initial = 0;
-    let sold = 0;
-    let available = 0;
-    let stockValue = 0;
-    let estRevenue = 0;
-    for (const r of inventoryRows) {
-      const avail = Math.max(0, r.stockInitial - r.stockSold);
-      initial += r.stockInitial;
-      sold += r.stockSold;
-      available += avail;
-      stockValue += avail * r.unitPriceCOP;
-      estRevenue += r.stockSold * r.unitPriceCOP;
-    }
-    return { initial, sold, available, stockValue, estRevenue };
-  }, [inventoryRows]);
-
   const requestInitializeSheet = () => {
     if (!accessToken) return;
     setPendingConfirm({
       title: t('Cargar productos y fórmulas en Google Sheets', 'Load products & formulas into Google Sheets'),
       description: t(
-        `Se crearán/actualizarán las pestañas "${INVENTORY_TAB_NAME}" y "${ORDERS_TAB_NAME}" en tu hoja "${sheetTitle}" con los ${allProducts.length} productos actuales de la Tienda (incluyendo precios, stock inicial, fórmulas automáticas de disponibilidad, valor en stock, ingresos y TOTALES).`,
-        `This will create/update "${INVENTORY_TAB_NAME}" and "${ORDERS_TAB_NAME}" tabs in "${sheetTitle}" with all ${allProducts.length} Store products, live formulas, and totals.`
+        `Se actualizarán las pestañas "${INVENTORY_TAB_NAME}" y "${ORDERS_TAB_NAME}" en "${sheetTitle}" con todos los productos, IDs numéricos únicos, Códigos SKU únicos, columna de Imagen (URL), fórmulas corregidas con ";" y sin fila TOTALES.`,
+        `This will update "${INVENTORY_TAB_NAME}" and "${ORDERS_TAB_NAME}" in "${sheetTitle}" with all products, unique numeric IDs, unique SKUs, Image URL column, semicolon formulas, and no TOTALS row.`
       ),
-      confirmLabel: t('Sí, llenar Google Sheets', 'Yes, populate Sheet'),
+      confirmLabel: t('Sí, actualizar Google Sheets', 'Yes, update Sheet'),
       action: async () => {
         setBusy(true);
         setFeedback(null);
@@ -567,8 +589,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           setFeedback({
             type: 'success',
             text: t(
-              `¡Listo! Se crearon ${inventoryCount} producto(s) con fórmulas automáticas y ${orderCount} pedido(s) en tu Google Sheets. Recarga la pestaña de la hoja para verlos.`,
-              `Done! Created ${inventoryCount} product(s) with formulas and ${orderCount} order(s) in Google Sheets.`
+              `¡Listo! Se actualizaron ${inventoryCount} producto(s) con fórmulas sin errores (;), IDs numéricos únicos, SKU único y columna Imagen (URL), más ${orderCount} pedido(s) sin fila TOTALES.`,
+              `Done! Updated ${inventoryCount} product(s) with clean formulas, unique numeric IDs, unique SKUs, and Image URL column.`
             ),
           });
         } catch (err) {
@@ -584,25 +606,67 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
 
   const requestSaveInventory = () => {
     if (!accessToken || inventoryRows.length === 0) return;
+    // Validate unique IDs, SKUs, and product names before saving
+    const seenNames = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenSkus = new Set<string>();
+    for (const row of inventoryRows) {
+      const cleanName = row.productName.trim().toLowerCase();
+      if (!cleanName) {
+        setFeedback({ type: 'error', text: t('Todos los productos deben tener un nombre.', 'Every product must have a name.') });
+        return;
+      }
+      if (seenNames.has(cleanName)) {
+        setFeedback({
+          type: 'error',
+          text: t(`Nombre de producto repetido: "${row.productName}". Cada producto debe ser único.`, `Duplicate product name: "${row.productName}".`),
+        });
+        return;
+      }
+      seenNames.add(cleanName);
+      if (seenIds.has(row.productId)) {
+        setFeedback({
+          type: 'error',
+          text: t(`ID Producto repetido: ${row.productId}. Cada ID debe ser único.`, `Duplicate product ID: ${row.productId}.`),
+        });
+        return;
+      }
+      seenIds.add(row.productId);
+      const skuKey = (row.sku || '').trim().toUpperCase();
+      if (skuKey && seenSkus.has(skuKey)) {
+        setFeedback({
+          type: 'error',
+          text: t(`Código Único (SKU) repetido: ${skuKey}.`, `Duplicate SKU: ${skuKey}.`),
+        });
+        return;
+      }
+      if (skuKey) seenSkus.add(skuKey);
+    }
+
     setPendingConfirm({
       title: t('Guardar en Google Sheets y sincronizar Tienda', 'Save to Google Sheets & sync Store'),
       description: t(
-        `Se actualizará la pestaña "${INVENTORY_TAB_NAME}" en Google Sheets con los ${inventoryRows.length} productos (precios, stock, fórmulas vivas y TOTALES) y se aplicarán inmediatamente los límites de compra y precios en la Tienda.`,
-        `This will update "${INVENTORY_TAB_NAME}" in Google Sheets (${inventoryRows.length} products with live formulas and totals) and sync prices and stock limits to the Store.`
+        `Se actualizará la pestaña "${INVENTORY_TAB_NAME}" con ${inventoryRows.length} producto(s), sus imágenes, IDs numéricos únicos, SKUs únicos, fórmulas corregidas con ";" y sin fila TOTALES. Los cambios se verán de inmediato en la Tienda.`,
+        `This updates "${INVENTORY_TAB_NAME}" with ${inventoryRows.length} product(s), images, unique numeric IDs, SKUs, semicolon formulas, and no TOTALS row.`
       ),
       confirmLabel: t('Guardar y sincronizar', 'Save & sync'),
       action: async () => {
         setBusy(true);
         setFeedback(null);
         try {
-          await writeInventoryToSheet(accessToken, inventoryRows, DEFAULT_STOCK_SPREADSHEET_ID);
-          await syncInventoryToBackend(accessToken, inventoryRows);
+          const normalizedRows = await writeInventoryToSheet(
+            accessToken,
+            inventoryRows,
+            DEFAULT_STOCK_SPREADSHEET_ID
+          );
+          await syncInventoryToBackend(accessToken, normalizedRows);
+          setInventoryRows(normalizedRows);
           setProtectedSalesCount(0);
           setFeedback({
             type: 'success',
             text: t(
-              'Inventario guardado en Google Sheets (nombres, precios, descripciones y fórmulas recalculadas) y sincronizado con la Tienda.',
-              'Inventory saved to Google Sheets (names, prices, descriptions, and formulas) and synced to the Store.'
+              'Inventario guardado en Google Sheets (fórmulas sin errores con ";", sin TOTALES, IDs/SKUs únicos e imágenes) y publicado en la Tienda.',
+              'Inventory saved to Google Sheets (clean formulas, no totals, unique IDs/SKUs, images) and published to the Store.'
             ),
           });
         } catch (err) {
@@ -660,7 +724,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
               priceCOP: parsedPrice,
               stockInitial: parsedStock,
               productStatus: parsedStock <= 0 ? 'AGOTADO' : newStatus,
-              imageUrl: newImageUrl.trim(),
+              imageUrl: normalizeProductImageUrl(newImageUrl),
             }),
           });
           if (res.status === 401) {
@@ -673,22 +737,29 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           }
 
           const createdInv = data.inventoryItem as StoreInventoryItem;
-          const baseRows =
+          const baseRows: StoreInventoryItem[] =
             inventoryRows.length > 0
               ? inventoryRows
-              : allProducts.map((p) => ({
-                  productId: p.id,
-                  productName: p.nameEs,
-                  category: p.categoryLabelEs,
-                  variantLabel: p.variants.map((v) => v.labelEs).join(' / '),
-                  stockInitial: 20,
-                  stockSold: 0,
-                  stockAvailable: 20,
-                  unitPriceCOP: p.priceCOP,
-                  productStatus: 'PRODUCTO_DISPONIBLE' as StoreStockStatus,
-                }));
+              : allProducts.map((p) => {
+                  const numId = toSheetNumericId(p.id);
+                  return {
+                    productId: numId,
+                    sku: `ELS-${numId}`,
+                    productName: p.nameEs,
+                    category: p.categoryLabelEs,
+                    variantLabel: p.variants.map((v) => v.labelEs).join(' / '),
+                    description: p.descriptionEs || '',
+                    imageUrl: normalizeProductImageUrl(p.image),
+                    stockInitial: 20,
+                    stockSold: 0,
+                    stockAvailable: 20,
+                    unitPriceCOP: p.priceCOP,
+                    productStatus: 'PRODUCTO_DISPONIBLE' as StoreStockStatus,
+                  };
+                });
           const updatedRows = [...baseRows, createdInv];
 
+          let writtenRows: StoreInventoryItem[];
           if (needsInit) {
             await initializeStoreSpreadsheet(
               accessToken,
@@ -697,14 +768,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
               DEFAULT_STOCK_SPREADSHEET_ID,
               [...allProducts]
             );
-            await writeInventoryToSheet(accessToken, updatedRows, DEFAULT_STOCK_SPREADSHEET_ID);
+            writtenRows = await writeInventoryToSheet(accessToken, updatedRows, DEFAULT_STOCK_SPREADSHEET_ID);
             setNeedsInit(false);
           } else {
-            await writeInventoryToSheet(accessToken, updatedRows, DEFAULT_STOCK_SPREADSHEET_ID);
+            writtenRows = await writeInventoryToSheet(accessToken, updatedRows, DEFAULT_STOCK_SPREADSHEET_ID);
           }
 
-          await syncInventoryToBackend(accessToken, updatedRows);
-          setInventoryRows(updatedRows);
+          await syncInventoryToBackend(accessToken, writtenRows);
+          setInventoryRows(writtenRows);
 
           // Reset form
           setNewName('');
@@ -1315,19 +1386,60 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                               const avail = Math.max(0, row.stockInitial - row.stockSold);
                               const stockVal = avail * row.unitPriceCOP;
                               const revVal = row.stockSold * row.unitPriceCOP;
-                              const isCustom = customIdSet.has(row.productId);
+                              const isBaseProduct = Boolean(
+                                BASE_PRODUCT_NUMERIC_IDS[row.productId] ||
+                                  NUMERIC_TO_BASE_PRODUCT_ID[row.productId]
+                              );
+                              const isCustom = !isBaseProduct || customIdSet.has(row.productId);
+                              const normalizedThumb = normalizeProductImageUrl(row.imageUrl);
+                              const thumbKey = `${row.productId}::${normalizedThumb}`;
                               return (
-                                <tr key={row.productId} className="hover:bg-slate-50/70">
-                                  <td className="px-3.5 py-2.5 min-w-[230px] space-y-1.5">
-                                    <input
-                                      type="text"
-                                      value={row.productName}
-                                      onChange={(e) =>
-                                        updateRowField(row.productId, 'productName', e.target.value)
-                                      }
-                                      aria-label={t('Nombre del producto', 'Product name')}
-                                      className="w-full px-2 py-1 text-xs font-semibold text-slate-900 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#306692]"
-                                    />
+                                <tr key={row.productId} className="hover:bg-slate-50/70 align-top">
+                                  <td className="px-3.5 py-2.5 min-w-[270px] space-y-1.5">
+                                    <div className="flex items-start gap-2.5">
+                                      <div className="w-12 h-12 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                                        {normalizedThumb && !thumbFailed[thumbKey] ? (
+                                          <img
+                                            src={normalizedThumb}
+                                            alt={row.productName}
+                                            referrerPolicy="no-referrer"
+                                            onError={() =>
+                                              setThumbFailed((prev) => ({ ...prev, [thumbKey]: true }))
+                                            }
+                                            className="w-full h-full object-cover"
+                                          />
+                                        ) : (
+                                          <ImageIcon className="w-4 h-4 text-slate-400" />
+                                        )}
+                                      </div>
+                                      <div className="flex-1 min-w-0 space-y-1">
+                                        <input
+                                          type="text"
+                                          value={row.productName}
+                                          onChange={(e) =>
+                                            updateRowField(row.productId, 'productName', e.target.value)
+                                          }
+                                          aria-label={t('Nombre del producto', 'Product name')}
+                                          className="w-full px-2 py-1 text-xs font-semibold text-slate-900 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                                        />
+                                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                          <span className="px-1.5 py-0.5 rounded bg-[#f0f6fd] text-[#245075] font-mono font-semibold border border-[#306692]/20">
+                                            ID: {row.productId}
+                                          </span>
+                                          <input
+                                            type="text"
+                                            value={row.sku || `ELS-${row.productId}`}
+                                            onChange={(e) =>
+                                              updateRowField(row.productId, 'sku', e.target.value)
+                                            }
+                                            aria-label={t('Código único SKU', 'Unique SKU')}
+                                            title={t('Código único SKU', 'Unique SKU')}
+                                            className="w-24 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono font-medium border border-slate-200 focus:outline-none focus:ring-1 focus:ring-[#306692]"
+                                          />
+                                          <span className="text-slate-400">{row.category}</span>
+                                        </div>
+                                      </div>
+                                    </div>
                                     <textarea
                                       rows={2}
                                       value={row.description || ''}
@@ -1338,10 +1450,16 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                       aria-label={t('Descripción del producto', 'Product description')}
                                       className="w-full px-2 py-1 text-[11px] text-slate-600 border border-slate-200 rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-[#306692]"
                                     />
-                                    <p className="text-[10px] text-slate-400">
-                                      {row.category}
-                                      {isCustom ? ` · ${t('Agregado por admin', 'Admin-added')}` : ''}
-                                    </p>
+                                    <input
+                                      type="text"
+                                      value={row.imageUrl || ''}
+                                      onChange={(e) =>
+                                        updateRowField(row.productId, 'imageUrl', e.target.value)
+                                      }
+                                      placeholder={t('Link de imagen (HTTPS o Google Drive)', 'Image link (HTTPS or Google Drive)')}
+                                      aria-label={t('URL de imagen', 'Image URL')}
+                                      className="w-full px-2 py-1 text-[11px] text-slate-700 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                                    />
                                   </td>
                                   <td className="px-3 py-2 text-right">
                                     <input
@@ -1408,7 +1526,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                     {formatCOP(revVal)}
                                   </td>
                                   <td className="px-2 py-3 text-right">
-                                    {isCustom && (
+                                    {isCustom && !isBaseProduct && (
                                       <button
                                         type="button"
                                         onClick={() => requestDeleteCustomProduct(row)}
@@ -1423,33 +1541,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                               );
                             })}
                           </tbody>
-                          <tfoot className="bg-[#f0f6fd] font-bold text-slate-900 border-t border-[#306692]/20">
-                            <tr>
-                              <td className="px-3.5 py-3">TOTALES</td>
-                              <td className="px-3 py-3 text-right">—</td>
-                              <td className="px-3 py-3 text-right tabular-nums">{totals.initial}</td>
-                              <td className="px-3 py-3 text-right tabular-nums">{totals.sold}</td>
-                              <td className="px-3 py-3 text-right tabular-nums text-[#306692]">
-                                {totals.available}
-                              </td>
-                              <td className="px-3 py-3" />
-                              <td className="px-3 py-3 text-right tabular-nums">
-                                {formatCOP(totals.stockValue)}
-                              </td>
-                              <td className="px-3 py-3 text-right tabular-nums">
-                                {formatCOP(totals.estRevenue)}
-                              </td>
-                              <td />
-                            </tr>
-                          </tfoot>
                         </table>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <p className="text-[11px] text-slate-500">
                           {t(
-                            'Las columnas Stock Disponible, Estado, Valor Stock, Ingresos Estimados y TOTALES se guardan como fórmulas vivas en Google Sheets.',
-                            'Available Stock, Status, Stock Value, Estimated Revenue, and TOTALS are written as live formulas in Google Sheets.'
+                            'Las fórmulas de Stock Disponible, Estado, Valor Stock e Ingresos usan ";" (sin errores ni fila TOTALES). En la columna N (Imagen URL) puedes pegar un link directo o de Google Drive compartido.',
+                            'Formulas use ";" with no errors or TOTALS row. Column N accepts direct image URLs or shared Google Drive links.'
                           )}
                         </p>
                         <button
@@ -1583,15 +1682,25 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {t('URL de imagen (opcional)', 'Image URL (optional)')}
+                        {t('Link de imagen (URL o Google Drive)', 'Image link (URL or Google Drive)')}
                       </label>
-                      <input
-                        type="url"
-                        value={newImageUrl}
-                        onChange={(e) => setNewImageUrl(e.target.value)}
-                        placeholder="https://..."
-                        className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
-                      />
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={newImageUrl}
+                          onChange={(e) => setNewImageUrl(e.target.value)}
+                          placeholder="https://... o enlace de Drive"
+                          className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                        />
+                        {normalizeProductImageUrl(newImageUrl) && (
+                          <img
+                            src={normalizeProductImageUrl(newImageUrl)}
+                            alt={newName || 'Vista previa'}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-lg border border-slate-200 object-cover shrink-0 bg-slate-50"
+                          />
+                        )}
+                      </div>
                     </div>
                     <div className="sm:col-span-2 lg:col-span-3">
                       <label className="block text-xs font-semibold text-slate-700 mb-1">

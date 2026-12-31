@@ -9,6 +9,11 @@ import {
 } from '../data/storeData';
 
 import type { StoreInventoryItem } from '../types';
+import {
+  BASE_PRODUCT_NUMERIC_IDS,
+  NUMERIC_TO_BASE_PRODUCT_ID,
+  normalizeProductImageUrl,
+} from '../lib/googleSheetsService';
 
 const STORAGE_KEY = 'eels_store_cart_v1';
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
@@ -129,7 +134,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const descriptionEs = typeof raw.descriptionEs === 'string' && raw.descriptionEs.trim()
       ? raw.descriptionEs.trim()
       : `Producto oficial ${nameEs} de la Tienda En el Lugar Santísimo.`;
-    const imageUrl = typeof raw.imageUrl === 'string' ? raw.imageUrl.trim() : '';
+    const imageUrl = normalizeProductImageUrl(typeof raw.imageUrl === 'string' ? raw.imageUrl : '');
 
     return {
       id: productId,
@@ -210,25 +215,41 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void refreshCatalog();
   }, [refreshCatalog]);
 
-  const allProducts = useMemo(
-    () =>
-      [...STORE_PRODUCTS, ...customProducts].map((p) => {
-        const inv = inventoryMap[p.id];
-        if (!inv) return p;
-        const nextName = inv.productName?.trim() || p.nameEs;
-        const nextPrice = inv.unitPriceCOP >= 1500 ? inv.unitPriceCOP : p.priceCOP;
-        const nextDesc = inv.description?.trim() || p.descriptionEs;
-        return {
-          ...p,
-          nameEs: nextName,
-          nameEn: inv.productName?.trim() || p.nameEn,
-          priceCOP: nextPrice,
-          descriptionEs: nextDesc,
-          descriptionEn: inv.description?.trim() || p.descriptionEn,
-        };
-      }),
-    [customProducts, inventoryMap]
+  const lookupInventory = useCallback(
+    (productId: string): StoreInventoryItem | undefined => {
+      if (inventoryMap[productId]) return inventoryMap[productId];
+      const numId = BASE_PRODUCT_NUMERIC_IDS[productId];
+      if (numId && inventoryMap[numId]) return inventoryMap[numId];
+      const baseId = NUMERIC_TO_BASE_PRODUCT_ID[productId];
+      if (baseId && inventoryMap[baseId]) return inventoryMap[baseId];
+      return undefined;
+    },
+    [inventoryMap]
   );
+
+  const allProducts = useMemo(() => {
+    const baseIds = new Set(STORE_PRODUCTS.map((p) => p.id));
+    const filteredCustom = customProducts.filter(
+      (cp) => !baseIds.has(cp.id) && !NUMERIC_TO_BASE_PRODUCT_ID[cp.id]
+    );
+    return [...STORE_PRODUCTS, ...filteredCustom].map((p) => {
+      const inv = lookupInventory(p.id);
+      if (!inv) return p;
+      const nextName = inv.productName?.trim() || p.nameEs;
+      const nextPrice = inv.unitPriceCOP >= 1500 ? inv.unitPriceCOP : p.priceCOP;
+      const nextDesc = inv.description?.trim() || p.descriptionEs;
+      const nextImg = normalizeProductImageUrl(inv.imageUrl) || p.image;
+      return {
+        ...p,
+        nameEs: nextName,
+        nameEn: inv.productName?.trim() || p.nameEn,
+        priceCOP: nextPrice,
+        descriptionEs: nextDesc,
+        descriptionEn: inv.description?.trim() || p.descriptionEn,
+        image: nextImg,
+      };
+    });
+  }, [customProducts, lookupInventory]);
 
   const customProductIds = useMemo(
     () => customProducts.map((p) => p.id),
@@ -236,26 +257,26 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const getStockItem = useCallback(
-    (productId: string) => inventoryMap[productId],
-    [inventoryMap]
+    (productId: string) => lookupInventory(productId),
+    [lookupInventory]
   );
 
   const getMaxQtyForProduct = useCallback(
     (productId: string) => {
-      const stock = inventoryMap[productId];
+      const stock = lookupInventory(productId);
       if (!stock) return 50;
       return Math.max(0, stock.stockAvailable);
     },
-    [inventoryMap]
+    [lookupInventory]
   );
 
   const getEffectivePriceCOP = useCallback(
     (product: StoreProduct) => {
-      const stock = inventoryMap[product.id];
+      const stock = lookupInventory(product.id);
       if (stock && stock.unitPriceCOP >= 1500) return stock.unitPriceCOP;
       return product.priceCOP;
     },
-    [inventoryMap]
+    [lookupInventory]
   );
 
   useEffect(() => {
@@ -289,7 +310,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       quantity = 1,
       options?: { openCart?: boolean }
     ): { ok: boolean; message?: string; maxAllowed: number } => {
-      const stock = inventoryMap[product.id];
+      const stock = lookupInventory(product.id);
       const maxAllowed = stock ? Math.max(0, stock.stockAvailable) : 50;
       const productLabel = product.nameEs;
       if (maxAllowed <= 0) {
@@ -375,7 +396,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return { ok: true, message: limitMsg, maxAllowed };
     },
-    [inventoryMap, items]
+    [lookupInventory, items]
   );
 
   const removeItem = useCallback((key: string) => {
@@ -392,7 +413,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (!target) return { ok: false, maxAllowed: 0 };
 
-      const stock = inventoryMap[target.productId];
+      const stock = lookupInventory(target.productId);
       const maxProductQty = stock ? Math.max(0, stock.stockAvailable) : 50;
       const otherVariantsQty = items
         .filter((it) => it.productId === target.productId && it.key !== key)
@@ -424,7 +445,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
       return { ok: true, maxAllowed: maxForLine };
     },
-    [inventoryMap, items]
+    [lookupInventory, items]
   );
 
   const clearCart = useCallback(() => {

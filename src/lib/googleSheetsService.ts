@@ -8,6 +8,121 @@ export const DEFAULT_STOCK_SPREADSHEET_URL = `https://docs.google.com/spreadshee
 export const INVENTORY_TAB_NAME = 'Inventario';
 export const ORDERS_TAB_NAME = 'Pedidos_Envios';
 
+// Stable unique numeric IDs for the 4 base catalog products
+export const BASE_PRODUCT_NUMERIC_IDS: Record<string, string> = {
+  'libro-salvavidas': '1001',
+  'mugs-salvavidas': '1002',
+  'camiseta-salvavidas': '1003',
+  'libreta-devocional': '1004',
+};
+
+export const NUMERIC_TO_BASE_PRODUCT_ID: Record<string, string> = {
+  '1001': 'libro-salvavidas',
+  '1002': 'mugs-salvavidas',
+  '1003': 'camiseta-salvavidas',
+  '1004': 'libreta-devocional',
+};
+
+export function toSheetNumericId(productId: string): string {
+  const clean = String(productId || '').trim();
+  if (BASE_PRODUCT_NUMERIC_IDS[clean]) return BASE_PRODUCT_NUMERIC_IDS[clean];
+  return clean;
+}
+
+export function isPureNumericId(val: string): boolean {
+  return /^\d{1,12}$/.test(val.trim());
+}
+
+export function getNextNumericId(usedIds: Set<string>, start = 1005): string {
+  let maxNum = start - 1;
+  for (const id of usedIds) {
+    if (/^\d{1,9}$/.test(id)) {
+      const n = Number(id);
+      // Keep auto-assigned IDs in the clean 1001+ range (ignore giant custom codes like 123456)
+      if (Number.isFinite(n) && n >= 1000 && n < 100000 && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  }
+  let candidate = maxNum + 1;
+  while (usedIds.has(String(candidate))) {
+    candidate += 1;
+  }
+  return String(candidate);
+}
+
+export function makeUniqueSku(numericId: string, existingSku: string | undefined, usedSkus: Set<string>): string {
+  const cleanedExisting = String(existingSku || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (cleanedExisting && cleanedExisting !== numericId && !usedSkus.has(cleanedExisting)) {
+    usedSkus.add(cleanedExisting);
+    return cleanedExisting;
+  }
+  let candidate = `ELS-${numericId}`;
+  let counter = 2;
+  while (usedSkus.has(candidate) || candidate === numericId) {
+    candidate = `ELS-${numericId}-${counter}`;
+    counter += 1;
+  }
+  usedSkus.add(candidate);
+  return candidate;
+}
+
+/**
+ * Normalizes product image URLs, converting Google Drive sharing links to direct
+ * embeddable URLs and extracting URLs if the user pasted =IMAGE("https://...").
+ */
+export function normalizeProductImageUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let trimmed = raw.trim().slice(0, 500);
+  if (!trimmed) return '';
+
+  // Support =IMAGE("https://...") pasted into Google Sheets
+  const imageFormulaMatch = trimmed.match(/^=\s*IMAGE\s*\(\s*["']([^"']+)["']/i);
+  if (imageFormulaMatch?.[1]) {
+    trimmed = imageFormulaMatch[1].trim();
+  }
+
+  if (trimmed.startsWith('/assets/') && !trimmed.includes('..')) return trimmed;
+
+  // Convert Google Drive share links to direct image links
+  const driveFileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  if (driveFileMatch?.[1]) {
+    return `https://lh3.googleusercontent.com/d/${driveFileMatch[1]}`;
+  }
+  const driveOpenMatch = trimmed.match(/drive\.google\.com\/(?:open|uc)\?(?:[^#]*&)?id=([a-zA-Z0-9_-]+)/i);
+  if (driveOpenMatch?.[1]) {
+    return `https://lh3.googleusercontent.com/d/${driveOpenMatch[1]}`;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Invalid URL
+  }
+  return '';
+}
+
+export const INVENTORY_HEADERS = [
+  'ID Producto',
+  'Producto',
+  'Categoría',
+  'Variantes',
+  'Precio Unitario (COP)',
+  'Stock Inicial',
+  'Vendidos',
+  'Stock Disponible',
+  'Estado',
+  'Valor Stock (COP)',
+  'Ingresos Estimados (COP)',
+  'Última Actualización',
+  'Descripción',
+  'Imagen (URL)',
+  'Código Único (SKU)',
+];
+
 export const FULFILLMENT_LABELS: Record<FulfillmentStatus, string> = {
   PREPARANDO: 'Preparando',
   PRODUCTO_DISPONIBLE: 'Producto disponible',
@@ -32,6 +147,7 @@ export function labelToFulfillmentStatus(raw: string): FulfillmentStatus {
 export interface SheetMetadata {
   spreadsheetId: string;
   title: string;
+  locale: string;
   sheets: Array<{ sheetId: number; title: string }>;
 }
 
@@ -64,17 +180,18 @@ export async function getSpreadsheetMetadata(
   const data = (await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}?fields=spreadsheetId,properties.title,sheets.properties(sheetId,title)`,
+    )}?fields=spreadsheetId,properties(title,locale),sheets.properties(sheetId,title)`,
     accessToken
   )) as {
     spreadsheetId: string;
-    properties?: { title?: string };
+    properties?: { title?: string; locale?: string };
     sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
   };
 
   return {
     spreadsheetId: data.spreadsheetId,
     title: data.properties?.title || 'Stock actualizado En el Lugar Santísimo',
+    locale: data.properties?.locale || 'es_CO',
     sheets: (data.sheets || []).map((s) => ({
       sheetId: Number(s.properties?.sheetId ?? 0),
       title: String(s.properties?.title || ''),
@@ -82,9 +199,154 @@ export async function getSpreadsheetMetadata(
   };
 }
 
+function getFormulaSyntax(locale: string): { sep: string; ifFn: string; altIfFn: string } {
+  const norm = (locale || 'es_CO').toLowerCase();
+  const isEnglish = norm.startsWith('en');
+  if (isEnglish) {
+    return { sep: ',', ifFn: 'IF', altIfFn: 'SI' };
+  }
+  // Spanish and European/LatAm locales require ";" as argument separator
+  return { sep: ';', ifFn: 'SI', altIfFn: 'IF' };
+}
+
+function buildMaxFormula(rowNum: number, sep: string): string {
+  return `=MAX(0${sep}F${rowNum}-G${rowNum})`;
+}
+
+function buildStatusFormula(rowNum: number, sep: string, ifFn: string): string {
+  return `=${ifFn}(H${rowNum}>0${sep}"Producto disponible"${sep}"Agotado")`;
+}
+
+/**
+ * After writing formulas to Inventario, checks cell H2 & I2.
+ * If Google Sheets returned #NAME? or #ERROR! on column I (e.g. account uses English
+ * function names with ";" separator), automatically rewrites column I using the alternate syntax.
+ */
+async function ensureFormulasHaveNoError(
+  accessToken: string,
+  spreadsheetId: string,
+  items: StoreInventoryItem[],
+  locale: string
+): Promise<void> {
+  if (items.length === 0) return;
+  try {
+    const check = (await sheetsFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!H2:I2`)}?valueRenderOption=FORMATTED_VALUE`,
+      accessToken
+    )) as { values?: unknown[][] };
+    const row2 = check.values?.[0] || [];
+    const hVal = String(row2[0] ?? '').toUpperCase();
+    const iVal = String(row2[1] ?? '').toUpperCase();
+    const { sep, altIfFn } = getFormulaSyntax(locale);
+    const otherSep = sep === ';' ? ',' : ';';
+
+    if (hVal.includes('#ERROR')) {
+      const fixH = items.map((_, idx) => [buildMaxFormula(idx + 2, otherSep)]);
+      await sheetsFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+          spreadsheetId
+        )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!H2:H${items.length + 1}`)}?valueInputOption=USER_ENTERED`,
+        accessToken,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ values: fixH }),
+        }
+      );
+    }
+
+    if (iVal.includes('#NAME') || iVal.includes('#ERROR')) {
+      const statusSep = hVal.includes('#ERROR') ? otherSep : sep;
+      const fixI = items.map((it, idx) => [
+        it.productStatus === 'EN_ENVIO'
+          ? 'En envío'
+          : buildStatusFormula(idx + 2, statusSep, altIfFn),
+      ]);
+      await sheetsFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+          spreadsheetId
+        )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!I2:I${items.length + 1}`)}?valueInputOption=USER_ENTERED`,
+        accessToken,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ values: fixI }),
+        }
+      );
+    }
+  } catch {
+    // Non-fatal verification check
+  }
+}
+
+function normalizeItemsWithUniqueIds(rawItems: StoreInventoryItem[]): {
+  normalized: StoreInventoryItem[];
+  assignedIdsCount: number;
+  duplicateWarnings: string[];
+} {
+  const usedIds = new Set<string>();
+  const usedSkus = new Set<string>();
+  const seenNames = new Map<string, string>();
+  const duplicateWarnings: string[] = [];
+  let assignedIdsCount = 0;
+
+  // Reserve base numeric IDs first so custom products never steal 1001..1004
+  for (const numId of Object.values(BASE_PRODUCT_NUMERIC_IDS)) {
+    usedIds.add(numId);
+  }
+
+  const normalized: StoreInventoryItem[] = [];
+
+  for (const item of rawItems) {
+    const rawId = String(item.productId || '').trim();
+    const mappedBaseNum = BASE_PRODUCT_NUMERIC_IDS[rawId];
+    let finalId: string;
+
+    if (mappedBaseNum) {
+      finalId = mappedBaseNum;
+    } else if (NUMERIC_TO_BASE_PRODUCT_ID[rawId]) {
+      finalId = rawId;
+    } else if (isPureNumericId(rawId) && !usedIds.has(rawId)) {
+      finalId = rawId;
+      usedIds.add(finalId);
+    } else {
+      finalId = getNextNumericId(usedIds);
+      usedIds.add(finalId);
+      assignedIdsCount += 1;
+      if (rawId && isPureNumericId(rawId)) {
+        duplicateWarnings.push(
+          `El ID ${rawId} estaba repetido; se asignó el ID único ${finalId} a "${item.productName}".`
+        );
+      }
+    }
+
+    const finalSku = makeUniqueSku(finalId, item.sku, usedSkus);
+    const cleanName = (item.productName || `Producto ${finalId}`).trim();
+    const nameKey = cleanName.toLowerCase();
+    if (seenNames.has(nameKey)) {
+      duplicateWarnings.push(
+        `Nombre repetido: "${cleanName}" (IDs ${seenNames.get(nameKey)} y ${finalId}). Te recomendamos diferenciarlos.`
+      );
+    } else {
+      seenNames.set(nameKey, finalId);
+    }
+
+    normalized.push({
+      ...item,
+      productId: finalId,
+      sku: finalSku,
+      productName: cleanName,
+      imageUrl: normalizeProductImageUrl(item.imageUrl),
+    });
+  }
+
+  return { normalized, assignedIdsCount, duplicateWarnings };
+}
+
 /**
  * Ensures the spreadsheet has both tabs ("Inventario" and "Pedidos_Envios")
- * with headers, live formulas (stock available, status, totals), and current catalog items.
+ * with headers, locale-safe formulas (";" in Spanish), unique numeric IDs,
+ * unique SKU codes, image URL column, and NO TOTALES rows.
  */
 export async function initializeStoreSpreadsheet(
   accessToken: string,
@@ -118,71 +380,82 @@ export async function initializeStoreSpreadsheet(
   // Merge all catalog products (base + custom admin-added) with any saved inventory
   const byId = new Map<string, StoreInventoryItem>();
   for (const item of existingInventory) {
+    byId.set(toSheetNumericId(item.productId), item);
     byId.set(item.productId, item);
   }
 
   const catalogList = allProducts.length > 0 ? allProducts : STORE_PRODUCTS;
-  const inventoryRows: Array<Array<string | number>> = catalogList.map((p, idx) => {
-    const rowNum = idx + 2;
-    const saved = byId.get(p.id);
+  const rawMerged: StoreInventoryItem[] = catalogList.map((p) => {
+    const numId = toSheetNumericId(p.id);
+    const saved = byId.get(numId) || byId.get(p.id);
     const stockInitial = saved ? saved.stockInitial : 20;
     const stockSold = saved ? saved.stockSold : 0;
-    const unitPrice = saved ? saved.unitPriceCOP : p.priceCOP;
-    const nowLabel = new Date().toISOString().slice(0, 16).replace('T', ' ');
-    return [
-      p.id,
-      saved?.productName || p.nameEs,
-      saved?.category || p.categoryLabelEs,
-      saved?.variantLabel || p.variants.map((v) => v.labelEs).join(' / '),
-      unitPrice,
+    const unitPrice = saved && saved.unitPriceCOP > 0 ? saved.unitPriceCOP : p.priceCOP;
+    const stockAvailable = Math.max(0, stockInitial - stockSold);
+    const rawImg = saved?.imageUrl || (p.image && p.image.startsWith('http') ? p.image : '') || (p.image && p.image.startsWith('/assets/') ? p.image : '');
+    return {
+      productId: numId,
+      sku: saved?.sku || `ELS-${numId}`,
+      productName: saved?.productName || p.nameEs,
+      category: saved?.category || p.categoryLabelEs,
+      variantLabel: saved?.variantLabel || p.variants.map((v) => v.labelEs).join(' / '),
+      description: saved?.description || p.descriptionEs || '',
+      imageUrl: normalizeProductImageUrl(rawImg),
       stockInitial,
       stockSold,
-      `=MAX(0,F${rowNum}-G${rowNum})`,
-      `=IF(H${rowNum}>0,"Producto disponible","Agotado")`,
+      stockAvailable,
+      unitPriceCOP: unitPrice,
+      productStatus:
+        stockAvailable <= 0
+          ? 'AGOTADO'
+          : saved?.productStatus === 'EN_ENVIO'
+          ? 'EN_ENVIO'
+          : 'PRODUCTO_DISPONIBLE',
+    };
+  });
+
+  // Also include any extra sheet-only rows already loaded
+  const seenSheetIds = new Set(rawMerged.map((r) => r.productId));
+  for (const extra of existingInventory) {
+    const numId = toSheetNumericId(extra.productId);
+    if (!seenSheetIds.has(numId) && !seenSheetIds.has(extra.productId)) {
+      rawMerged.push({ ...extra, productId: numId });
+      seenSheetIds.add(numId);
+    }
+  }
+
+  const { normalized } = normalizeItemsWithUniqueIds(rawMerged);
+  const { sep, ifFn } = getFormulaSyntax(meta.locale);
+  const nowLabel = new Date().toISOString().slice(0, 16).replace('T', ' ');
+
+  const inventoryRows: Array<Array<string | number>> = normalized.map((it, idx) => {
+    const rowNum = idx + 2;
+    return [
+      isPureNumericId(it.productId) ? Number(it.productId) : it.productId,
+      it.productName,
+      it.category,
+      it.variantLabel,
+      Math.max(0, Math.round(it.unitPriceCOP)),
+      Math.max(0, Math.round(it.stockInitial)),
+      Math.max(0, Math.round(it.stockSold)),
+      buildMaxFormula(rowNum, sep),
+      it.productStatus === 'EN_ENVIO'
+        ? 'En envío'
+        : buildStatusFormula(rowNum, sep, ifFn),
       `=H${rowNum}*E${rowNum}`,
       `=G${rowNum}*E${rowNum}`,
       nowLabel,
-      saved?.description || p.descriptionEs || '',
+      (it.description || '').trim().slice(0, 1000),
+      normalizeProductImageUrl(it.imageUrl),
+      it.sku || `ELS-${it.productId}`,
     ];
   });
 
-  const lastInvRow = inventoryRows.length + 1;
-  const inventoryValues: Array<Array<string | number>> = [
-    [
-      'ID Producto',
-      'Producto',
-      'Categoría',
-      'Variantes',
-      'Precio Unitario (COP)',
-      'Stock Inicial',
-      'Vendidos',
-      'Stock Disponible',
-      'Estado',
-      'Valor Stock (COP)',
-      'Ingresos Estimados (COP)',
-      'Última Actualización',
-      'Descripción',
-    ],
-    ...inventoryRows,
-    [
-      'TOTALES',
-      '',
-      '',
-      '',
-      '',
-      `=SUM(F2:F${lastInvRow})`,
-      `=SUM(G2:G${lastInvRow})`,
-      `=SUM(H2:H${lastInvRow})`,
-      '',
-      `=SUM(J2:J${lastInvRow})`,
-      `=SUM(K2:K${lastInvRow})`,
-      new Date().toISOString().slice(0, 16).replace('T', ' '),
-      '',
-    ],
-  ];
+  // NO TOTALES row
+  const inventoryValues: Array<Array<string | number>> = [INVENTORY_HEADERS, ...inventoryRows];
 
   const orderRows = buildOrderSheetRows(existingOrders);
-  const lastOrdRow = Math.max(2, orderRows.length + 1);
+  // NO TOTALES row
   const ordersValues: Array<Array<string | number>> = [
     [
       'Código Pedido',
@@ -204,30 +477,23 @@ export async function initializeStoreSpreadsheet(
       'Última Actualización',
     ],
     ...orderRows,
-    ...(orderRows.length > 0
-      ? [
-          [
-            'TOTALES',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            `=SUM(I2:I${lastOrdRow})`,
-            `=SUM(J2:J${lastOrdRow})`,
-            `=SUM(K2:K${lastOrdRow})`,
-            '',
-            '',
-            '',
-            '',
-            '',
-            new Date().toISOString().slice(0, 16).replace('T', ' '),
-          ],
-        ]
-      : []),
   ];
+
+  await sheetsFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:O300`)}:clear`,
+    accessToken,
+    { method: 'POST' }
+  );
+
+  await sheetsFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(`'${ORDERS_TAB_NAME}'!A1:Q500`)}:clear`,
+    accessToken,
+    { method: 'POST' }
+  );
 
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -239,12 +505,14 @@ export async function initializeStoreSpreadsheet(
       body: JSON.stringify({
         valueInputOption: 'USER_ENTERED',
         data: [
-          { range: `'${INVENTORY_TAB_NAME}'!A1:M${inventoryValues.length}`, values: inventoryValues },
+          { range: `'${INVENTORY_TAB_NAME}'!A1:O${inventoryValues.length}`, values: inventoryValues },
           { range: `'${ORDERS_TAB_NAME}'!A1:Q${ordersValues.length}`, values: ordersValues },
         ],
       }),
     }
   );
+
+  await ensureFormulasHaveNoError(accessToken, spreadsheetId, normalized, meta.locale);
 
   return { inventoryCount: inventoryRows.length, orderCount: orderRows.length };
 }
@@ -286,7 +554,9 @@ function buildOrderSheetRows(orders: UserOrder[]): Array<Array<string | number>>
 
 function parseCOPNumber(val: unknown): number {
   if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, Math.round(val));
-  const cleaned = String(val ?? '').replace(/[^0-9-]/g, '');
+  const raw = String(val ?? '');
+  if (raw.startsWith('#')) return 0;
+  const cleaned = raw.replace(/[^0-9-]/g, '');
   const n = Number(cleaned);
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
 }
@@ -294,33 +564,54 @@ function parseCOPNumber(val: unknown): number {
 export async function readInventoryFromSheet(
   accessToken: string,
   spreadsheetId = DEFAULT_STOCK_SPREADSHEET_ID
-): Promise<{ tabTitle: string; items: StoreInventoryItem[]; needsInit: boolean }> {
+): Promise<{
+  tabTitle: string;
+  locale: string;
+  items: StoreInventoryItem[];
+  needsInit: boolean;
+  assignedIdsCount: number;
+  duplicateWarnings: string[];
+}> {
   const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
   const invSheet = meta.sheets.find((s) => s.title === INVENTORY_TAB_NAME);
   if (!invSheet) {
-    return { tabTitle: meta.title, items: [], needsInit: true };
+    return {
+      tabTitle: meta.title,
+      locale: meta.locale,
+      items: [],
+      needsInit: true,
+      assignedIdsCount: 0,
+      duplicateWarnings: [],
+    };
   }
 
   const res = (await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A2:M200`)}?valueRenderOption=UNFORMATTED_VALUE`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A2:O300`)}?valueRenderOption=UNFORMATTED_VALUE`,
     accessToken
   )) as { values?: unknown[][] };
 
   const rows = res.values || [];
-  const items: StoreInventoryItem[] = [];
+  const rawItems: StoreInventoryItem[] = [];
   for (const row of rows) {
-    const productId = String(row[0] ?? '').trim();
-    if (!productId || productId.toUpperCase() === 'TOTALES') continue;
-    const productName = String(row[1] ?? '').trim() || productId;
-    const category = String(row[2] ?? '').trim();
-    const variantLabel = String(row[3] ?? '').trim();
+    const rawId = String(row[0] ?? '').trim();
+    const rawName = String(row[1] ?? '').trim();
+    // Skip blank rows and any legacy TOTALES row
+    if (!rawId && !rawName) continue;
+    if (rawId.toUpperCase() === 'TOTALES' || rawName.toUpperCase() === 'TOTALES') continue;
+
+    const productName = rawName || rawId;
+    const category = String(row[2] ?? '').trim() || 'Hogar';
+    const variantLabel = String(row[3] ?? '').trim() || 'Estándar';
     const unitPriceCOP = parseCOPNumber(row[4]);
     const stockInitial = parseCOPNumber(row[5]);
     const stockSold = parseCOPNumber(row[6]);
-    const rawAvail = row[7] !== undefined && row[7] !== '' ? parseCOPNumber(row[7]) : Math.max(0, stockInitial - stockSold);
-    const stockAvailable = Math.max(0, rawAvail);
+    const rawAvailCell = String(row[7] ?? '');
+    const stockAvailable =
+      rawAvailCell !== '' && !rawAvailCell.startsWith('#')
+        ? parseCOPNumber(row[7])
+        : Math.max(0, stockInitial - stockSold);
     const rawStatus = String(row[8] ?? '').toLowerCase();
     const productStatus: StoreStockStatus =
       stockAvailable <= 0 || rawStatus.includes('agotado')
@@ -330,92 +621,79 @@ export async function readInventoryFromSheet(
         : 'PRODUCTO_DISPONIBLE';
     const updatedAt = row[11] ? String(row[11]) : undefined;
     const description = row[12] !== undefined ? String(row[12]).trim().slice(0, 1000) : '';
+    const imageUrl = row[13] !== undefined ? normalizeProductImageUrl(String(row[13])) : '';
+    const sku = row[14] !== undefined ? String(row[14]).trim().slice(0, 40) : '';
 
-    items.push({
-      productId,
+    rawItems.push({
+      productId: rawId,
+      sku,
       productName,
       category,
       variantLabel,
       description,
+      imageUrl,
       stockInitial,
       stockSold,
-      stockAvailable,
+      stockAvailable: Math.max(0, stockAvailable),
       unitPriceCOP,
       productStatus,
       updatedAt,
     });
   }
 
-  return { tabTitle: meta.title, items, needsInit: false };
+  const { normalized, assignedIdsCount, duplicateWarnings } = normalizeItemsWithUniqueIds(rawItems);
+
+  return {
+    tabTitle: meta.title,
+    locale: meta.locale,
+    items: normalized,
+    needsInit: false,
+    assignedIdsCount,
+    duplicateWarnings,
+  };
 }
 
 export async function writeInventoryToSheet(
   accessToken: string,
   items: StoreInventoryItem[],
   spreadsheetId = DEFAULT_STOCK_SPREADSHEET_ID
-): Promise<void> {
+): Promise<StoreInventoryItem[]> {
+  const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  const { sep, ifFn } = getFormulaSyntax(meta.locale);
+  const { normalized } = normalizeItemsWithUniqueIds(items);
   const nowLabel = new Date().toISOString().slice(0, 16).replace('T', ' ');
-  const rows: Array<Array<string | number>> = items.map((it, idx) => {
+
+  const rows: Array<Array<string | number>> = normalized.map((it, idx) => {
     const rowNum = idx + 2;
     return [
-      it.productId,
+      isPureNumericId(it.productId) ? Number(it.productId) : it.productId,
       it.productName,
-      it.category,
-      it.variantLabel,
+      it.category || 'Hogar',
+      it.variantLabel || 'Estándar',
       Math.max(0, Math.round(it.unitPriceCOP)),
       Math.max(0, Math.round(it.stockInitial)),
       Math.max(0, Math.round(it.stockSold)),
-      `=MAX(0,F${rowNum}-G${rowNum})`,
+      buildMaxFormula(rowNum, sep),
       it.productStatus === 'EN_ENVIO'
         ? 'En envío'
-        : `=IF(H${rowNum}>0,"Producto disponible","Agotado")`,
+        : buildStatusFormula(rowNum, sep, ifFn),
       `=H${rowNum}*E${rowNum}`,
       `=G${rowNum}*E${rowNum}`,
       nowLabel,
       (it.description || '').trim().slice(0, 1000),
+      normalizeProductImageUrl(it.imageUrl),
+      it.sku || `ELS-${it.productId}`,
     ];
   });
 
-  const lastRow = rows.length + 1;
-  const values: Array<Array<string | number>> = [
-    [
-      'ID Producto',
-      'Producto',
-      'Categoría',
-      'Variantes',
-      'Precio Unitario (COP)',
-      'Stock Inicial',
-      'Vendidos',
-      'Stock Disponible',
-      'Estado',
-      'Valor Stock (COP)',
-      'Ingresos Estimados (COP)',
-      'Última Actualización',
-      'Descripción',
-    ],
-    ...rows,
-    [
-      'TOTALES',
-      '',
-      '',
-      '',
-      '',
-      `=SUM(F2:F${lastRow})`,
-      `=SUM(G2:G${lastRow})`,
-      `=SUM(H2:H${lastRow})`,
-      '',
-      `=SUM(J2:J${lastRow})`,
-      `=SUM(K2:K${lastRow})`,
-      nowLabel,
-      '',
-    ],
-  ];
+  // NO TOTALES row
+  const values: Array<Array<string | number>> = [INVENTORY_HEADERS, ...rows];
 
-  // Clear old rows first to avoid stale trailing lines
+  // Clear old rows (including any legacy TOTALES row) first
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:M200`)}:clear`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:O300`)}:clear`,
     accessToken,
     { method: 'POST' }
   );
@@ -423,13 +701,17 @@ export async function writeInventoryToSheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:M${values.length}`)}?valueInputOption=USER_ENTERED`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:O${values.length}`)}?valueInputOption=USER_ENTERED`,
     accessToken,
     {
       method: 'PUT',
       body: JSON.stringify({ values }),
     }
   );
+
+  await ensureFormulasHaveNoError(accessToken, spreadsheetId, normalized, meta.locale);
+
+  return normalized;
 }
 
 export async function writeOrdersToSheet(
@@ -438,8 +720,7 @@ export async function writeOrdersToSheet(
   spreadsheetId = DEFAULT_STOCK_SPREADSHEET_ID
 ): Promise<void> {
   const rows = buildOrderSheetRows(orders);
-  const lastRow = Math.max(2, rows.length + 1);
-  const nowLabel = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  // NO TOTALES row
   const values: Array<Array<string | number>> = [
     [
       'Código Pedido',
@@ -461,29 +742,6 @@ export async function writeOrdersToSheet(
       'Última Actualización',
     ],
     ...rows,
-    ...(rows.length > 0
-      ? [
-          [
-            'TOTALES',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            `=SUM(I2:I${lastRow})`,
-            `=SUM(J2:J${lastRow})`,
-            `=SUM(K2:K${lastRow})`,
-            '',
-            '',
-            '',
-            '',
-            '',
-            nowLabel,
-          ],
-        ]
-      : []),
   ];
 
   await sheetsFetch(

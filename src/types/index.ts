@@ -33,10 +33,12 @@ export type StoreStockStatus = 'PRODUCTO_DISPONIBLE' | 'AGOTADO' | 'EN_ENVIO';
 
 export interface StoreInventoryItem {
   productId: string;
+  sku?: string;
   productName: string;
   category: string;
   variantLabel: string;
   description?: string;
+  imageUrl?: string;
   stockInitial: number;
   stockSold: number;
   stockAvailable: number;
