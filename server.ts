@@ -2618,10 +2618,11 @@ async function startServer() {
   async function upsertSyncedInventoryItems(
     rawItems: unknown[],
     actorEmail: string,
-    preserveWebSales: boolean
+    preserveWebSales: boolean,
+    pruneRemoved = true
   ): Promise<
     | { ok: false; status: number; error: string }
-    | { ok: true; persistedToDb: boolean; count: number; items: MemoryInventoryItem[] }
+    | { ok: true; persistedToDb: boolean; count: number; removedCount: number; items: MemoryInventoryItem[] }
   > {
     const sanitized: MemoryInventoryItem[] = [];
     const usedIds = new Set<string>();
@@ -2680,17 +2681,28 @@ async function startServer() {
       return { ok: false, status: 400, error: 'Ningún producto válido para actualizar.' };
     }
 
-    // Update in-memory preview state (deduplicating migrated slugs by name for non-base products)
+    // Update in-memory preview state and remove non-base products deleted from Google Sheets
     const syncedIdSet = new Set(sanitized.map((it) => it.productId));
+    let memoryRemovedCount = 0;
     for (const [oldId, oldItem] of Array.from(memoryStoreInventory.entries())) {
       if (BASE_PRODUCT_ID_SET.has(oldId)) continue;
       if (!syncedIdSet.has(oldId)) {
         const replaced = sanitized.some(
           (s) => s.productName.toLowerCase() === oldItem.productName.toLowerCase()
         );
-        if (replaced) {
+        if (pruneRemoved || replaced) {
           memoryStoreInventory.delete(oldId);
           memoryCustomProducts.delete(oldId);
+          memoryRemovedCount += 1;
+        }
+      }
+    }
+    if (pruneRemoved) {
+      for (const oldCustomId of Array.from(memoryCustomProducts.keys())) {
+        if (BASE_PRODUCT_ID_SET.has(oldCustomId)) continue;
+        if (!syncedIdSet.has(oldCustomId)) {
+          memoryCustomProducts.delete(oldCustomId);
+          memoryRemovedCount += 1;
         }
       }
     }
@@ -2886,7 +2898,35 @@ async function startServer() {
               );
             }
           }
-          return { ok: true, persistedToDb: true, count: sanitized.length, items: sanitized };
+          // Remove non-base products that are no longer present in Google Sheets
+          let removedCount = 0;
+          if (pruneRemoved) {
+            const removedIds = new Set<string>();
+            for (const row of existingCustomRows) {
+              const oldPid = String(row.product_id || '').trim();
+              if (oldPid && !BASE_PRODUCT_ID_SET.has(oldPid) && !syncedIdSet.has(oldPid)) {
+                removedIds.add(oldPid);
+              }
+            }
+            for (const row of existingInvRows) {
+              const oldPid = String(row.product_id || '').trim();
+              if (oldPid && !BASE_PRODUCT_ID_SET.has(oldPid) && !syncedIdSet.has(oldPid)) {
+                removedIds.add(oldPid);
+              }
+            }
+            for (const oldPid of removedIds) {
+              await pool.execute(`DELETE FROM store_custom_products WHERE product_id = ?`, [oldPid]);
+              await pool.execute(`DELETE FROM store_inventory WHERE product_id = ?`, [oldPid]);
+              removedCount += 1;
+            }
+          }
+          return {
+            ok: true,
+            persistedToDb: true,
+            count: sanitized.length,
+            removedCount,
+            items: sanitized,
+          };
         }
       } catch (err) {
         console.error('Sync inventory DB error:', err instanceof Error ? err.message : err);
@@ -2894,7 +2934,13 @@ async function startServer() {
       }
     }
 
-    return { ok: true, persistedToDb: false, count: sanitized.length, items: sanitized };
+    return {
+      ok: true,
+      persistedToDb: false,
+      count: sanitized.length,
+      removedCount: memoryRemovedCount,
+      items: sanitized,
+    };
   }
 
   function mapRawSheetRowsToItems(rows: unknown[]): Array<Record<string, unknown>> {
@@ -2954,10 +3000,12 @@ async function startServer() {
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
       return res.status(400).json({ error: 'No se recibieron productos válidos para sincronizar.' });
     }
+    const pruneRemoved = req.body?.pruneRemoved !== false;
     const result = await upsertSyncedInventoryItems(
       rawItems,
       adminCheck.email || 'google-sheets-sync',
-      false
+      false,
+      pruneRemoved
     );
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
@@ -2966,6 +3014,7 @@ async function startServer() {
       synced: true,
       persistedToDb: result.persistedToDb,
       count: result.count,
+      removedCount: result.removedCount,
       items: result.items,
     });
   });
@@ -3003,7 +3052,7 @@ async function startServer() {
       return res.status(400).json({ error: 'No se recibieron filas válidas de Google Sheets.' });
     }
 
-    const result = await upsertSyncedInventoryItems(rawItems, 'apps-script-webhook', true);
+    const result = await upsertSyncedInventoryItems(rawItems, 'apps-script-webhook', true, true);
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
@@ -3011,6 +3060,7 @@ async function startServer() {
       synced: true,
       persistedToDb: result.persistedToDb,
       count: result.count,
+      removedCount: result.removedCount,
       items: result.items.map((it) => ({
         productId: it.productId,
         sku: it.sku,

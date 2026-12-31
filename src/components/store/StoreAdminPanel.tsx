@@ -364,14 +364,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   }, [t]);
 
   const syncInventoryToBackend = useCallback(
-    async (token: string, items: StoreInventoryItem[]) => {
+    async (token: string, items: StoreInventoryItem[]): Promise<number> => {
       const res = await fetch(`${API_BASE}/api/store/admin/sync-inventory`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ items }),
+        body: JSON.stringify({ items, pruneRemoved: true }),
       });
       if (res.status === 401) {
         throw new Error('GOOGLE_AUTH_EXPIRED');
@@ -384,6 +384,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         throw new Error(data?.error || 'No se pudo sincronizar el inventario con la tienda.');
       }
       await onInventorySynced();
+      return typeof data?.removedCount === 'number' ? data.removedCount : 0;
     },
     [onInventorySynced]
   );
@@ -529,11 +530,17 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
 
           setInventoryRows(mergedItems);
           setProtectedSalesCount(protectedCount);
+          let removedCount = 0;
           if (mergedItems.length > 0) {
-            await syncInventoryToBackend(token, mergedItems);
+            removedCount = await syncInventoryToBackend(token, mergedItems);
           }
 
           const notes: string[] = [];
+          if (removedCount > 0) {
+            notes.push(
+              `Se quitaron de la Tienda ${removedCount} producto(s) que ya no estaban en Google Sheets.`
+            );
+          }
           if (protectedCount > 0) {
             notes.push(
               `Protegimos las ventas reales de la web en ${protectedCount} producto(s).`
@@ -554,12 +561,15 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           }
 
           if (notes.length > 0) {
+            const needsSheetWrite = result.missingFormulasCount > 0 || result.assignedIdsCount > 0;
             setFeedback({
-              type: 'info',
-              text: `${notes.join(' ')} ${t(
-                'Pulsa "Guardar en Sheets y sincronizar Tienda" para completar sus fórmulas/SKU y dejar el autocompletado activo hasta la fila 200.',
-                'Click "Save to Sheets & sync Store" to complete their formulas/SKUs and enable auto-formulas down to row 200.'
-              )}`,
+              type: needsSheetWrite ? 'info' : 'success',
+              text: needsSheetWrite
+                ? `${notes.join(' ')} ${t(
+                    'Pulsa "Guardar en Sheets y sincronizar Tienda" para completar sus fórmulas/SKU y dejar el autocompletado activo hasta la fila 200.',
+                    'Click "Save to Sheets & sync Store" to complete their formulas/SKUs and enable auto-formulas down to row 200.'
+                  )}`
+                : notes.join(' '),
             });
           } else {
             setFeedback({
