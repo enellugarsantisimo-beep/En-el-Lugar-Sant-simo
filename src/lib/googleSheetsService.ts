@@ -83,6 +83,7 @@ export function normalizeProductImageUrl(raw: unknown): string {
   }
 
   if (trimmed.startsWith('/assets/') && !trimmed.includes('..')) return trimmed;
+  if (trimmed.startsWith('/api/store/images/') && !trimmed.includes('..')) return trimmed;
 
   // Convert Google Drive share links to direct image links
   const driveFileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
@@ -105,6 +106,9 @@ export function normalizeProductImageUrl(raw: unknown): string {
   return '';
 }
 
+export const STORE_UPLOAD_PHOTO_BASE_URL =
+  'https://nuevapagweb.enellugarsantisimo.com/#/tienda?admin=1&foto=';
+
 export const INVENTORY_HEADERS = [
   'ID Producto',
   'Producto',
@@ -121,6 +125,7 @@ export const INVENTORY_HEADERS = [
   'Descripción',
   'Imagen (URL)',
   'Código Único (SKU)',
+  'Subir Imagen (Link)',
 ];
 
 export const FULFILLMENT_LABELS: Record<FulfillmentStatus, string> = {
@@ -231,6 +236,10 @@ function buildAutoSkuFormula(rowNum: number, sep: string, ifFn: string): string 
   return `=${ifFn}(A${rowNum}=""${sep}""${sep}"ELS-"&A${rowNum})`;
 }
 
+function buildUploadPhotoFormula(rowNum: number, sep: string, ifFn: string): string {
+  return `=${ifFn}(A${rowNum}=""${sep}""${sep}"${STORE_UPLOAD_PHOTO_BASE_URL}"&A${rowNum})`;
+}
+
 function buildAutoFormulaTemplateRows(
   startRow: number,
   endRow: number,
@@ -255,6 +264,7 @@ function buildAutoFormulaTemplateRows(
       '',
       '',
       buildAutoSkuFormula(rowNum, sep, ifFn),
+      buildUploadPhotoFormula(rowNum, sep, ifFn),
     ]);
   }
   return extraRows;
@@ -299,7 +309,7 @@ async function ensureFormulasHaveNoError(
     const useIf = hVal.includes('#NAME') || iVal.includes('#NAME') ? altIfFn : ifFn;
 
     const fixHK: Array<Array<string>> = [];
-    const fixO: Array<Array<string>> = [];
+    const fixOP: Array<Array<string>> = [];
     for (let rowNum = 2; rowNum <= lastRow; rowNum += 1) {
       const it = items[rowNum - 2];
       fixHK.push([
@@ -310,7 +320,10 @@ async function ensureFormulasHaveNoError(
         buildStockValueFormula(rowNum, useSep, useIf),
         buildRevenueFormula(rowNum, useSep, useIf),
       ]);
-      fixO.push([it?.sku ? it.sku : buildAutoSkuFormula(rowNum, useSep, useIf)]);
+      fixOP.push([
+        it?.sku ? it.sku : buildAutoSkuFormula(rowNum, useSep, useIf),
+        buildUploadPhotoFormula(rowNum, useSep, useIf),
+      ]);
     }
 
     await sheetsFetch(
@@ -324,7 +337,7 @@ async function ensureFormulasHaveNoError(
           valueInputOption: 'USER_ENTERED',
           data: [
             { range: `'${INVENTORY_TAB_NAME}'!H2:K${lastRow}`, values: fixHK },
-            { range: `'${INVENTORY_TAB_NAME}'!O2:O${lastRow}`, values: fixO },
+            { range: `'${INVENTORY_TAB_NAME}'!O2:P${lastRow}`, values: fixOP },
           ],
         }),
       }
@@ -503,6 +516,7 @@ export async function initializeStoreSpreadsheet(
       (it.description || '').trim().slice(0, 1000),
       normalizeProductImageUrl(it.imageUrl),
       it.sku || `ELS-${it.productId}`,
+      buildUploadPhotoFormula(rowNum, sep, ifFn),
     ];
   });
 
@@ -549,7 +563,7 @@ export async function initializeStoreSpreadsheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:O300`)}:clear`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:P300`)}:clear`,
     accessToken,
     { method: 'POST' }
   );
@@ -572,7 +586,7 @@ export async function initializeStoreSpreadsheet(
       body: JSON.stringify({
         valueInputOption: 'USER_ENTERED',
         data: [
-          { range: `'${INVENTORY_TAB_NAME}'!A1:O${inventoryValues.length}`, values: inventoryValues },
+          { range: `'${INVENTORY_TAB_NAME}'!A1:P${inventoryValues.length}`, values: inventoryValues },
           { range: `'${ORDERS_TAB_NAME}'!A1:Q${ordersValues.length}`, values: ordersValues },
         ],
       }),
@@ -657,7 +671,7 @@ export async function readInventoryFromSheet(
   const res = (await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A2:O300`)}?valueRenderOption=UNFORMATTED_VALUE`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A2:P300`)}?valueRenderOption=UNFORMATTED_VALUE`,
     accessToken
   )) as { values?: unknown[][] };
 
@@ -682,8 +696,16 @@ export async function readInventoryFromSheet(
     const rawStockValCell = String(row[9] ?? '').trim();
     const rawRevCell = String(row[10] ?? '').trim();
     const rawSkuCell = String(row[14] ?? '').trim();
+    const rawUploadLinkCell = String(row[15] ?? '').trim();
 
-    if (!rawAvailCell || !rawStatusCell || !rawStockValCell || !rawRevCell || !rawSkuCell) {
+    if (
+      !rawAvailCell ||
+      !rawStatusCell ||
+      !rawStockValCell ||
+      !rawRevCell ||
+      !rawSkuCell ||
+      !rawUploadLinkCell
+    ) {
       missingFormulasCount += 1;
     }
 
@@ -763,6 +785,7 @@ export async function writeInventoryToSheet(
       (it.description || '').trim().slice(0, 1000),
       normalizeProductImageUrl(it.imageUrl),
       it.sku || `ELS-${it.productId}`,
+      buildUploadPhotoFormula(rowNum, sep, ifFn),
     ];
   });
 
@@ -781,7 +804,7 @@ export async function writeInventoryToSheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:O300`)}:clear`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:P300`)}:clear`,
     accessToken,
     { method: 'POST' }
   );
@@ -789,7 +812,7 @@ export async function writeInventoryToSheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:O${values.length}`)}?valueInputOption=USER_ENTERED`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:P${values.length}`)}?valueInputOption=USER_ENTERED`,
     accessToken,
     {
       method: 'PUT',
@@ -800,6 +823,66 @@ export async function writeInventoryToSheet(
   await ensureFormulasHaveNoError(accessToken, spreadsheetId, normalized, meta.locale);
 
   return normalized;
+}
+
+/**
+ * Updates only Column N ("Imagen (URL)") and Column P ("Subir Imagen (Link)")
+ * for the row matching productId in Google Sheets without touching other rows.
+ */
+export async function writeProductImageUrlToSheet(
+  accessToken: string,
+  productId: string,
+  imageUrl: string,
+  spreadsheetId = DEFAULT_STOCK_SPREADSHEET_ID
+): Promise<{ updated: boolean; rowNumber?: number }> {
+  const cleanId = String(productId || '').trim();
+  const cleanUrl = normalizeProductImageUrl(imageUrl);
+  if (!cleanId || !cleanUrl) return { updated: false };
+
+  const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  const { sep, ifFn } = getFormulaSyntax(meta.locale);
+
+  const idRes = (await sheetsFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A2:A300`)}?valueRenderOption=UNFORMATTED_VALUE`,
+    accessToken
+  )) as { values?: unknown[][] };
+
+  const idRows = idRes.values || [];
+  const mappedNum = toSheetNumericId(cleanId);
+  const mappedSlug = NUMERIC_TO_BASE_PRODUCT_ID[cleanId] || '';
+
+  let targetRow = -1;
+  for (let i = 0; i < idRows.length; i += 1) {
+    const cellVal = String(idRows[i]?.[0] ?? '').trim();
+    if (cellVal && (cellVal === cleanId || cellVal === mappedNum || (mappedSlug && cellVal === mappedSlug))) {
+      targetRow = i + 2;
+      break;
+    }
+  }
+  if (targetRow < 2) return { updated: false };
+
+  const nowLabel = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  await sheetsFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        valueInputOption: 'USER_ENTERED',
+        data: [
+          { range: `'${INVENTORY_TAB_NAME}'!L${targetRow}`, values: [[nowLabel]] },
+          { range: `'${INVENTORY_TAB_NAME}'!N${targetRow}`, values: [[cleanUrl]] },
+          { range: `'${INVENTORY_TAB_NAME}'!P${targetRow}`, values: [[buildUploadPhotoFormula(targetRow, sep, ifFn)]] },
+        ],
+      }),
+    }
+  );
+
+  return { updated: true, rowNumber: targetRow };
 }
 
 export async function writeOrdersToSheet(
@@ -916,6 +999,8 @@ function completarFormulasFila(sheet, row) {
   if (prodId && !String(sheet.getRange(row, 15).getValue() || '').trim()) {
     sheet.getRange(row, 15).setValue('ELS-' + prodId);
   }
+  // Columna P: link directo para subir o cambiar la foto del producto en la web
+  sheet.getRange(row, 16).setFormula('=SI(A' + row + '="";"";"${STORE_UPLOAD_PHOTO_BASE_URL}"&A' + row + ')');
 }
 
 function sincronizarTodoAhora() {
@@ -927,12 +1012,12 @@ function sincronizarTodoAhora() {
     const idVal = String(sheet.getRange(r, 1).getValue() || '').trim();
     const nameVal = String(sheet.getRange(r, 2).getValue() || '').trim();
     if (!idVal && !nameVal) continue;
-    if (!sheet.getRange(r, 8).getFormula() || !sheet.getRange(r, 15).getValue()) {
+    if (!sheet.getRange(r, 8).getFormula() || !sheet.getRange(r, 15).getValue() || !sheet.getRange(r, 16).getFormula()) {
       completarFormulasFila(sheet, r);
     }
   }
   SpreadsheetApp.flush();
-  const rows = sheet.getRange(2, 1, lastRow - 1, 15).getValues();
+  const rows = sheet.getRange(2, 1, lastRow - 1, 16).getValues();
   const res = UrlFetchApp.fetch(WEBHOOK_URL, {
     method: 'post',
     contentType: 'application/json',
@@ -950,8 +1035,9 @@ function alEditarInventario(e) {
   if (sheet.getName() !== INVENTARIO_TAB) return;
   const startRow = Math.max(2, e.range.getRow());
   const numRows = e.range.getNumRows();
-  // Ignora cambios solo en columnas de fórmula (H-K) o fecha (L)
-  if (e.range.getColumn() >= 8 && e.range.getColumn() <= 12) return;
+  // Ignora cambios solo en columnas de fórmula (H-K), fecha (L) o link de subida (P)
+  const col = e.range.getColumn();
+  if ((col >= 8 && col <= 12) || col === 16) return;
   for (let r = startRow; r < startRow + numRows; r++) {
     completarFormulasFila(sheet, r);
   }

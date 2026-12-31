@@ -21,6 +21,7 @@ import {
   Zap,
   Copy,
   Check,
+  Camera,
 } from 'lucide-react';
 import type {
   FulfillmentStatus,
@@ -53,6 +54,7 @@ import {
   readInventoryFromSheet,
   toSheetNumericId,
   writeInventoryToSheet,
+  writeProductImageUrlToSheet,
   writeOrdersToSheet,
   readOrdersFromSheet,
 } from '../../lib/googleSheetsService';
@@ -62,12 +64,89 @@ import { useCart } from '../../context/CartContext';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('No se pudo leer el archivo de imagen.'));
+    };
+    reader.onerror = () => reject(new Error('Error leyendo el archivo de imagen.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function compressImageFileToDataUrl(file: File): Promise<string> {
+  if (!file.type || !/^image\/(jpeg|jpg|png|webp|gif)$/i.test(file.type)) {
+    throw new Error('Selecciona una imagen en formato JPG, PNG, WebP o GIF.');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('La imagen seleccionada es demasiado pesada (máximo 15 MB).');
+  }
+  // Preserve GIF animation and keep tiny files untouched
+  if (file.type === 'image/gif' || file.size <= 350 * 1024) {
+    const direct = await readFileAsDataUrl(file);
+    if (file.size > 3 * 1024 * 1024) {
+      throw new Error('El GIF debe pesar máximo 3 MB.');
+    }
+    return direct;
+  }
+
+  const rawDataUrl = await readFileAsDataUrl(file);
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('No se pudo procesar la imagen seleccionada.'));
+    el.src = rawDataUrl;
+  });
+
+  const maxSide = 1200;
+  let width = img.naturalWidth || img.width;
+  let height = img.naturalHeight || img.height;
+  if (width > maxSide || height > maxSide) {
+    const scale = maxSide / Math.max(width, height);
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return rawDataUrl;
+
+  const isTransparentCandidate = file.type === 'image/png' || file.type === 'image/webp';
+  if (!isTransparentCandidate) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+  }
+  ctx.drawImage(img, 0, 0, width, height);
+
+  let out = isTransparentCandidate
+    ? canvas.toDataURL('image/webp', 0.86)
+    : canvas.toDataURL('image/jpeg', 0.85);
+  // Fallback if browser doesn't encode webp
+  if (!out.startsWith('data:image/webp') && isTransparentCandidate) {
+    out = canvas.toDataURL('image/png');
+  }
+  // If still above ~2.7 MB decoded, re-encode cleanly as JPEG
+  if (out.length > 3.6 * 1024 * 1024) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    out = canvas.toDataURL('image/jpeg', 0.78);
+  }
+  return out;
+}
+
 interface StoreAdminPanelProps {
   isOpen: boolean;
   onClose: () => void;
   onInventorySynced: () => Promise<void>;
   onAdminRecognized?: () => void;
   onAdminForgotten?: () => void;
+  focusPhotoProductId?: string;
+  onClearFocusPhoto?: () => void;
 }
 
 interface PendingConfirm {
@@ -129,6 +208,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   onInventorySynced,
   onAdminRecognized,
   onAdminForgotten,
+  focusPhotoProductId = '',
+  onClearFocusPhoto,
 }) => {
   const { t } = useLanguage();
   const { allProducts, customProductIds } = useCart();
@@ -188,7 +269,33 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   const [newImageUrl, setNewImageUrl] = useState('');
 
   const [thumbFailed, setThumbFailed] = useState<Record<string, boolean>>({});
+  const [uploadingProductId, setUploadingProductId] = useState<string | null>(null);
+  const [uploadingNewImage, setUploadingNewImage] = useState(false);
   const customIdSet = useMemo(() => new Set(customProductIds), [customProductIds]);
+
+  const focusedRow = useMemo(() => {
+    const target = focusPhotoProductId.trim();
+    if (!target) return null;
+    const mappedNum = toSheetNumericId(target);
+    const mappedSlug = NUMERIC_TO_BASE_PRODUCT_ID[target] || '';
+    return (
+      inventoryRows.find(
+        (r) => r.productId === target || r.productId === mappedNum || (mappedSlug && r.productId === mappedSlug)
+      ) || null
+    );
+  }, [focusPhotoProductId, inventoryRows]);
+
+  useEffect(() => {
+    if (!isOpen || !focusPhotoProductId || !focusedRow) return;
+    setActiveTab('inventory');
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`inv-row-${focusedRow.productId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, focusPhotoProductId, focusedRow]);
 
   // Preload OAuth Client ID as soon as Store mounts so clicking Sign in with Google stays synchronous
   useEffect(() => {
@@ -592,6 +699,96 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         return next;
       })
     );
+  };
+
+  const uploadPhotoFileToServer = useCallback(
+    async (file: File, productId: string): Promise<string> => {
+      if (!accessToken) throw new Error('GOOGLE_AUTH_EXPIRED');
+      const dataUrl = await compressImageFileToDataUrl(file);
+      const res = await fetch(`${API_BASE}/api/store/admin/upload-image`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ dataUrl, productId }),
+      });
+      if (res.status === 401) throw new Error('GOOGLE_AUTH_EXPIRED');
+      const data = (await res.json().catch(() => ({}))) as { imageUrl?: string; error?: string };
+      if (!res.ok || !data.imageUrl) {
+        throw new Error(data.error || 'No se pudo subir la imagen.');
+      }
+      return data.imageUrl;
+    },
+    [accessToken]
+  );
+
+  const handleUploadImageForRow = async (row: StoreInventoryItem, file: File) => {
+    if (!accessToken) return;
+    setUploadingProductId(row.productId);
+    setFeedback(null);
+    try {
+      const imageUrl = await uploadPhotoFileToServer(file, row.productId);
+      setInventoryRows((prev) =>
+        prev.map((r) => (r.productId === row.productId ? { ...r, imageUrl } : r))
+      );
+      setThumbFailed((prev) => {
+        const next = { ...prev };
+        delete next[`${row.productId}::${imageUrl}`];
+        return next;
+      });
+      const sheetUpdate = await writeProductImageUrlToSheet(
+        accessToken,
+        row.productId,
+        imageUrl,
+        DEFAULT_STOCK_SPREADSHEET_ID
+      );
+      await onInventorySynced();
+      if (focusPhotoProductId && focusedRow?.productId === row.productId) {
+        onClearFocusPhoto?.();
+      }
+      setFeedback({
+        type: 'success',
+        text: sheetUpdate.updated
+          ? t(
+              `Foto subida y guardada en "${row.productName}" (columna N, fila ${sheetUpdate.rowNumber} de Google Sheets) y ya visible en la Tienda.`,
+              `Photo uploaded for "${row.productName}" (Google Sheets column N, row ${sheetUpdate.rowNumber}) and live on the Store.`
+            )
+          : t(
+              `Foto subida para "${row.productName}" y publicada en la Tienda. Pulsa "Guardar en Sheets y sincronizar Tienda" para escribirla también en tu hoja.`,
+              `Photo uploaded for "${row.productName}" and live on the Store. Click "Save to Sheets & sync Store" to write it to your sheet.`
+            ),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error subiendo la imagen.';
+      if (msg === 'GOOGLE_AUTH_EXPIRED') handleAuthExpired();
+      else setFeedback({ type: 'error', text: msg });
+    } finally {
+      setUploadingProductId(null);
+    }
+  };
+
+  const handleUploadNewProductImage = async (file: File) => {
+    if (!accessToken) return;
+    setUploadingNewImage(true);
+    setFeedback(null);
+    try {
+      const imageUrl = await uploadPhotoFileToServer(file, '');
+      setNewImageUrl(imageUrl);
+      setFeedback({
+        type: 'success',
+        text: t(
+          'Foto lista. Al pulsar "Agregar a la Tienda y Google Sheets" se guardará en el producto y en la columna N de Sheets.',
+          'Photo ready. It will be saved to the product and column N in Google Sheets when you add the product.'
+        ),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error subiendo la imagen.';
+      if (msg === 'GOOGLE_AUTH_EXPIRED') handleAuthExpired();
+      else setFeedback({ type: 'error', text: msg });
+    } finally {
+      setUploadingNewImage(false);
+    }
   };
 
   const requestInitializeSheet = () => {
@@ -1390,6 +1587,28 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                     </div>
                   ) : (
                     <>
+                      {focusPhotoProductId && focusedRow && (
+                        <div className="p-3.5 rounded-xl bg-[#f0f6fd] border border-[#306692]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-[#245075]">
+                          <div className="flex items-start gap-2">
+                            <Camera className="w-4 h-4 shrink-0 mt-0.5 text-[#306692]" />
+                            <span>
+                              {t(
+                                `Sube la foto para "${focusedRow.productName}" (ID ${focusedRow.productId}) usando el botón «Subir foto» en la fila resaltada abajo.`,
+                                `Upload the photo for "${focusedRow.productName}" (ID ${focusedRow.productId}) using the «Upload photo» button in the highlighted row below.`
+                              )}
+                            </span>
+                          </div>
+                          {onClearFocusPhoto && (
+                            <button
+                              type="button"
+                              onClick={onClearFocusPhoto}
+                              className="text-[11px] font-semibold text-[#306692] hover:underline shrink-0 self-end sm:self-center cursor-pointer"
+                            >
+                              {t('Entendido', 'Dismiss')}
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {protectedSalesCount > 0 && (
                         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
                           <div className="flex items-start gap-2">
@@ -1439,9 +1658,19 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                               const isCustom = !isBaseProduct || customIdSet.has(row.productId);
                               const normalizedThumb = normalizeProductImageUrl(row.imageUrl);
                               const thumbKey = `${row.productId}::${normalizedThumb}`;
+                              const isFocusedRow = focusedRow?.productId === row.productId;
+                              const isUploadingThisRow = uploadingProductId === row.productId;
                               return (
-                                <tr key={row.productId} className="hover:bg-slate-50/70 align-top">
-                                  <td className="px-3.5 py-2.5 min-w-[270px] space-y-1.5">
+                                <tr
+                                  key={row.productId}
+                                  id={`inv-row-${row.productId}`}
+                                  className={`align-top transition-colors ${
+                                    isFocusedRow
+                                      ? 'bg-[#f0f6fd]/80 ring-2 ring-inset ring-[#306692]'
+                                      : 'hover:bg-slate-50/70'
+                                  }`}
+                                >
+                                  <td className="px-3.5 py-2.5 min-w-[290px] space-y-1.5">
                                     <div className="flex items-start gap-2.5">
                                       <div className="w-12 h-12 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
                                         {normalizedThumb && !thumbFailed[thumbKey] ? (
@@ -1496,16 +1725,47 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                       aria-label={t('Descripción del producto', 'Product description')}
                                       className="w-full px-2 py-1 text-[11px] text-slate-600 border border-slate-200 rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-[#306692]"
                                     />
-                                    <input
-                                      type="text"
-                                      value={row.imageUrl || ''}
-                                      onChange={(e) =>
-                                        updateRowField(row.productId, 'imageUrl', e.target.value)
-                                      }
-                                      placeholder={t('Link de imagen (HTTPS o Google Drive)', 'Image link (HTTPS or Google Drive)')}
-                                      aria-label={t('URL de imagen', 'Image URL')}
-                                      className="w-full px-2 py-1 text-[11px] text-slate-700 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#306692]"
-                                    />
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="text"
+                                        value={row.imageUrl || ''}
+                                        onChange={(e) =>
+                                          updateRowField(row.productId, 'imageUrl', e.target.value)
+                                        }
+                                        placeholder={t('Link de imagen (HTTPS o Google Drive)', 'Image link (HTTPS or Google Drive)')}
+                                        aria-label={t('URL de imagen', 'Image URL')}
+                                        className="flex-1 min-w-0 px-2 py-1 text-[11px] text-slate-700 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                                      />
+                                      <label
+                                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                                          isFocusedRow
+                                            ? 'bg-[#306692] hover:bg-[#245075] text-white shadow-xs'
+                                            : 'bg-[#f0f6fd] hover:bg-[#dcebfb] text-[#245075] border border-[#306692]/25'
+                                        } ${isUploadingThisRow ? 'opacity-60 pointer-events-none' : ''}`}
+                                      >
+                                        {isUploadingThisRow ? (
+                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                        ) : (
+                                          <Camera className="w-3 h-3" />
+                                        )}
+                                        <span>
+                                          {isUploadingThisRow
+                                            ? t('Subiendo...', 'Uploading...')
+                                            : t('Subir foto', 'Upload photo')}
+                                        </span>
+                                        <input
+                                          type="file"
+                                          accept="image/jpeg,image/png,image/webp,image/gif"
+                                          className="hidden"
+                                          disabled={isUploadingThisRow}
+                                          onChange={(e) => {
+                                            const file = e.target.files?.[0];
+                                            e.target.value = '';
+                                            if (file) void handleUploadImageForRow(row, file);
+                                          }}
+                                        />
+                                      </label>
+                                    </div>
                                   </td>
                                   <td className="px-3 py-2 text-right">
                                     <input
@@ -1593,8 +1853,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <p className="text-[11px] text-slate-500">
                           {t(
-                            'Las fórmulas de Stock Disponible, Estado, Valor Stock e Ingresos usan ";" (sin errores ni fila TOTALES). En la columna N (Imagen URL) puedes pegar un link directo o de Google Drive compartido.',
-                            'Formulas use ";" with no errors or TOTALS row. Column N accepts direct image URLs or shared Google Drive links.'
+                            'Fórmulas con ";" sin errores ni fila TOTALES. En la columna N (Imagen URL) aparece la foto y en la columna P (Subir Imagen Link) tienes el enlace directo de cada producto para subirla desde tu PC o celular.',
+                            'Formulas use ";" with no errors or TOTALS row. Column N shows the photo URL and Column P gives a clickable link for every product to upload a photo directly.'
                           )}
                         </p>
                         <button
@@ -1728,16 +1988,39 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {t('Link de imagen (URL o Google Drive)', 'Image link (URL or Google Drive)')}
+                        {t('Imagen del producto (subir foto o URL)', 'Product image (upload or URL)')}
                       </label>
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
                           value={newImageUrl}
                           onChange={(e) => setNewImageUrl(e.target.value)}
-                          placeholder="https://... o enlace de Drive"
-                          className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
+                          placeholder="https://... o sube una foto"
+                          className="flex-1 min-w-0 px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#306692]"
                         />
+                        <label
+                          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer bg-[#f0f6fd] hover:bg-[#dcebfb] text-[#245075] border border-[#306692]/25 ${
+                            uploadingNewImage ? 'opacity-60 pointer-events-none' : ''
+                          }`}
+                        >
+                          {uploadingNewImage ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Camera className="w-3.5 h-3.5" />
+                          )}
+                          <span>{uploadingNewImage ? t('Subiendo...', 'Uploading...') : t('Subir foto', 'Upload photo')}</span>
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,image/gif"
+                            className="hidden"
+                            disabled={uploadingNewImage}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (file) void handleUploadNewProductImage(file);
+                            }}
+                          />
+                        </label>
                         {normalizeProductImageUrl(newImageUrl) && (
                           <img
                             src={normalizeProductImageUrl(newImageUrl)}

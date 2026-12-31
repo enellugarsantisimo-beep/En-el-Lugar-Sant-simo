@@ -912,6 +912,18 @@ async function getReadyDbPool(): Promise<Pool | null> {
       if (!existingCustomCols.has('sku')) {
         await dbPool!.query(`ALTER TABLE store_custom_products ADD COLUMN sku VARCHAR(60) NOT NULL DEFAULT '' AFTER product_id`);
       }
+      // Uploaded store product images (stored as MEDIUMBLOB so photos survive Hostinger redeploys)
+      await dbPool!.query(`
+        CREATE TABLE IF NOT EXISTS store_product_images (
+          image_id VARCHAR(64) NOT NULL PRIMARY KEY,
+          product_id VARCHAR(80) NOT NULL DEFAULT '',
+          mime_type VARCHAR(40) NOT NULL,
+          image_data MEDIUMBLOB NOT NULL,
+          created_by VARCHAR(160) NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_store_img_product (product_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
       await dbPool!.query(`
         CREATE TABLE IF NOT EXISTS user_donations (
           id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -1557,6 +1569,7 @@ async function createWompiSourceTransaction(params: {
 async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
+  app.use('/api/store/admin/upload-image', express.json({ limit: '5mb' }));
   app.use(express.json({ limit: '100kb' }));
 
   app.use('/api', (req, res, next) => {
@@ -2273,6 +2286,7 @@ async function startServer() {
     const imageFormulaMatch = trimmed.match(/^=\s*IMAGE\s*\(\s*["']([^"']+)["']/i);
     if (imageFormulaMatch?.[1]) trimmed = imageFormulaMatch[1].trim();
     if (trimmed.startsWith('/assets/') && !trimmed.includes('..')) return trimmed;
+    if (trimmed.startsWith('/api/store/images/') && !trimmed.includes('..')) return trimmed;
     const driveFileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
     if (driveFileMatch?.[1]) {
       return `https://lh3.googleusercontent.com/d/${driveFileMatch[1]}`;
@@ -3021,6 +3035,175 @@ async function startServer() {
       configured,
       webhookUrl: `${proto}://${host}/api/store/webhook/sheets-sync`,
     });
+  });
+
+  const memoryUploadedImages = new Map<string, { mimeType: string; data: Buffer }>();
+  const ALLOWED_IMAGE_MIME_EXT: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+  };
+
+  function detectImageMimeFromMagicBytes(buf: Buffer): string | null {
+    if (buf.length < 12) return null;
+    // JPEG: FF D8 FF
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    ) {
+      return 'image/png';
+    }
+    // GIF: GIF8
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return 'image/gif';
+    // WebP: RIFF....WEBP
+    if (
+      buf[0] === 0x52 &&
+      buf[1] === 0x49 &&
+      buf[2] === 0x46 &&
+      buf[3] === 0x46 &&
+      buf[8] === 0x57 &&
+      buf[9] === 0x45 &&
+      buf[10] === 0x42 &&
+      buf[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    return null;
+  }
+
+  // Public permanent image serving endpoint for uploaded Store product photos
+  app.get('/api/store/images/:fileName', async (req, res) => {
+    const rawFile = String(req.params.fileName || '').trim();
+    const match = rawFile.match(/^([a-f0-9]{16,40})\.(jpg|jpeg|png|webp|gif)$/i);
+    if (!match) {
+      return res.status(400).send('Imagen inválida.');
+    }
+    const imageId = match[1].toLowerCase();
+    try {
+      if (getDbConfig()) {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          const [rows] = await pool.execute<RowDataPacket[]>(
+            `SELECT mime_type, image_data FROM store_product_images WHERE image_id = ? LIMIT 1`,
+            [imageId]
+          );
+          if (rows.length > 0 && rows[0].image_data) {
+            const mime = String(rows[0].mime_type || 'image/jpeg');
+            res.setHeader('Content-Type', ALLOWED_IMAGE_MIME_EXT[mime] ? mime : 'image/jpeg');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            return res.send(rows[0].image_data as Buffer);
+          }
+        }
+      }
+      const mem = memoryUploadedImages.get(imageId);
+      if (mem) {
+        res.setHeader('Content-Type', mem.mimeType);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return res.send(mem.data);
+      }
+      return res.status(404).send('Imagen no encontrada.');
+    } catch (err) {
+      console.error('Serve store image error:', err instanceof Error ? err.message : err);
+      return res.status(500).send('Error al leer imagen.');
+    }
+  });
+
+  // Admin: upload a product photo directly and receive a permanent HTTPS URL for Sheets & Store
+  app.post('/api/store/admin/upload-image', async (req, res) => {
+    const adminCheck = await verifyStoreAdminGoogleToken(req);
+    if (!adminCheck.ok) {
+      return res.status(adminCheck.status).json({ error: adminCheck.error });
+    }
+    const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+    const productId = typeof req.body?.productId === 'string'
+      ? req.body.productId.trim().slice(0, 80)
+      : '';
+    const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!match) {
+      return res.status(400).json({ error: 'Formato de imagen no válido. Usa JPG, PNG, WebP o GIF.' });
+    }
+    const cleanB64 = match[2].replace(/\s+/g, '');
+    const buffer = Buffer.from(cleanB64, 'base64');
+    if (buffer.length < 16 || buffer.length > 3 * 1024 * 1024) {
+      return res.status(400).json({ error: 'La imagen debe pesar máximo 3 MB.' });
+    }
+    const detectedMime = detectImageMimeFromMagicBytes(buffer);
+    if (!detectedMime || !ALLOWED_IMAGE_MIME_EXT[detectedMime]) {
+      return res.status(400).json({ error: 'El archivo no corresponde a una imagen válida.' });
+    }
+    const ext = ALLOWED_IMAGE_MIME_EXT[detectedMime];
+    const imageId = crypto.randomBytes(12).toString('hex');
+
+    const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    const host = (req.get('x-forwarded-host') || req.get('host') || 'nuevapagweb.enellugarsantisimo.com')
+      .split(',')[0]
+      .trim();
+    const imageUrl = `${proto}://${host}/api/store/images/${imageId}.${ext}`;
+
+    memoryUploadedImages.set(imageId, { mimeType: detectedMime, data: buffer });
+
+    if (getDbConfig()) {
+      try {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          await pool.execute(
+            `INSERT INTO store_product_images (image_id, product_id, mime_type, image_data, created_by)
+             VALUES (?, ?, ?, ?, ?)`,
+            [imageId, productId, detectedMime, buffer, adminCheck.email || null]
+          );
+          if (productId && /^[a-zA-Z0-9_-]{1,80}$/.test(productId)) {
+            const idsToUpdate = new Set<string>([productId]);
+            if (BASE_PRODUCT_NUMERIC_IDS[productId]) {
+              idsToUpdate.add(BASE_PRODUCT_NUMERIC_IDS[productId]);
+            }
+            for (const [slug, numId] of Object.entries(BASE_PRODUCT_NUMERIC_IDS)) {
+              if (numId === productId) idsToUpdate.add(slug);
+            }
+            for (const idCandidate of idsToUpdate) {
+              await pool.execute(
+                `UPDATE store_inventory SET image_url = ? WHERE product_id = ?`,
+                [imageUrl, idCandidate]
+              );
+              await pool.execute(
+                `UPDATE store_custom_products SET image_url = ? WHERE product_id = ?`,
+                [imageUrl, idCandidate]
+              );
+            }
+          }
+          return res.status(201).json({ uploaded: true, persistedToDb: true, imageUrl, imageId });
+        }
+      } catch (err) {
+        console.error('Upload store image DB error:', err instanceof Error ? err.message : err);
+        return res.status(500).json({ error: 'No se pudo guardar la imagen en MySQL.' });
+      }
+    }
+
+    if (productId && /^[a-zA-Z0-9_-]{1,80}$/.test(productId)) {
+      const idsToUpdate = new Set<string>([productId]);
+      if (BASE_PRODUCT_NUMERIC_IDS[productId]) idsToUpdate.add(BASE_PRODUCT_NUMERIC_IDS[productId]);
+      for (const [slug, numId] of Object.entries(BASE_PRODUCT_NUMERIC_IDS)) {
+        if (numId === productId) idsToUpdate.add(slug);
+      }
+      for (const idCandidate of idsToUpdate) {
+        const invItem = memoryStoreInventory.get(idCandidate);
+        if (invItem) invItem.imageUrl = imageUrl;
+        const customItem = memoryCustomProducts.get(idCandidate);
+        if (customItem) customItem.imageUrl = imageUrl;
+      }
+    }
+
+    return res.status(201).json({ uploaded: true, persistedToDb: false, imageUrl, imageId });
   });
 
   // Public custom products list (merged with static catalog on storefront)

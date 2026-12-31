@@ -63,6 +63,7 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
   const [addedFeedbackId, setAddedFeedbackId] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [focusPhotoProductId, setFocusPhotoProductId] = useState('');
 
   // Check if this browser is already recognized as the official admin (HttpOnly cookie),
   // otherwise silently offer Google One Tap (zero typing user or password!)
@@ -91,21 +92,31 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
   }, [user?.isStoreAdmin]);
 
   // Allow owner admin to open the Google OAuth admin panel directly via /#/tienda?admin=1
-  // (Backend still strictly verifies the Google account email against the admin allowlist)
+  // (and jump straight to a product photo upload via /#/tienda?admin=1&foto=<ID>)
+  // Backend still strictly verifies the Google account email against the admin allowlist.
   useEffect(() => {
-    try {
-      const hashQueryIdx = window.location.hash.indexOf('?');
-      const searchParams = new URLSearchParams(window.location.search);
-      const hashParams =
-        hashQueryIdx >= 0
-          ? new URLSearchParams(window.location.hash.slice(hashQueryIdx + 1))
-          : null;
-      if (searchParams.get('admin') === '1' || hashParams?.get('admin') === '1') {
-        setIsAdminOpen(true);
+    const syncFromUrl = () => {
+      try {
+        const hashQueryIdx = window.location.hash.indexOf('?');
+        const searchParams = new URLSearchParams(window.location.search);
+        const hashParams =
+          hashQueryIdx >= 0
+            ? new URLSearchParams(window.location.hash.slice(hashQueryIdx + 1))
+            : null;
+        const fotoId = (searchParams.get('foto') || hashParams?.get('foto') || '').trim();
+        if (fotoId) {
+          setFocusPhotoProductId(fotoId);
+          setIsAdminOpen(true);
+        } else if (searchParams.get('admin') === '1' || hashParams?.get('admin') === '1') {
+          setIsAdminOpen(true);
+        }
+      } catch {
+        // Ignore URL parse error
       }
-    } catch {
-      // Ignore URL parse error
-    }
+    };
+    syncFromUrl();
+    window.addEventListener('hashchange', syncFromUrl);
+    return () => window.removeEventListener('hashchange', syncFromUrl);
   }, []);
 
   useEffect(() => {
@@ -721,6 +732,8 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
         onInventorySynced={refreshCatalog}
         onAdminRecognized={() => setGoogleAdminRecognized(true)}
         onAdminForgotten={() => setGoogleAdminRecognized(false)}
+        focusPhotoProductId={focusPhotoProductId}
+        onClearFocusPhoto={() => setFocusPhotoProductId('')}
       />
     </div>
   );
