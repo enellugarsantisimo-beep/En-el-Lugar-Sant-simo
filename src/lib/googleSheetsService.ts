@@ -100,6 +100,22 @@ export function normalizeCategoryLabel(raw: unknown): (typeof CATEGORY_DROPDOWN_
   return 'Hogar';
 }
 
+export function isGooglePhotosShareUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'photos.app.goo.gl') return parsed.pathname.length > 1;
+    if (host === 'photos.google.com') return parsed.pathname.startsWith('/share/');
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function isGooglePhotosAlbumOrPageUrl(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
@@ -107,7 +123,8 @@ export function isGooglePhotosAlbumOrPageUrl(raw: unknown): boolean {
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    return host === 'photos.google.com' || host === 'photos.app.goo.gl';
+    // Private album pages (/album/...) are not single shareable photos
+    return host === 'photos.google.com' && !parsed.pathname.startsWith('/share/');
   } catch {
     return false;
   }
@@ -140,8 +157,9 @@ export function normalizeProductImageUrl(raw: unknown): string {
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    // Google Photos album/share URLs are HTML pages, not direct image files
-    if (host === 'photos.google.com' || host === 'photos.app.goo.gl') {
+    // Private Google Photos album HTML pages are not direct images;
+    // photos.app.goo.gl and photos.google.com/share/ ARE kept so the server converts them automatically!
+    if (host === 'photos.google.com' && !parsed.pathname.startsWith('/share/')) {
       return '';
     }
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {

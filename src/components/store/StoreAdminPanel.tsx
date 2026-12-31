@@ -53,6 +53,7 @@ import {
   buildAppsScriptAutoSyncCode,
   initializeStoreSpreadsheet,
   isGooglePhotosAlbumOrPageUrl,
+  isGooglePhotosShareUrl,
   normalizeCategoryLabel,
   normalizeProductImageUrl,
   readInventoryFromSheet,
@@ -368,7 +369,10 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   }, [t]);
 
   const syncInventoryToBackend = useCallback(
-    async (token: string, items: StoreInventoryItem[]): Promise<number> => {
+    async (
+      token: string,
+      items: StoreInventoryItem[]
+    ): Promise<{ removedCount: number; resolvedItems: StoreInventoryItem[] }> => {
       const res = await fetch(`${API_BASE}/api/store/admin/sync-inventory`, {
         method: 'POST',
         headers: {
@@ -388,7 +392,13 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         throw new Error(data?.error || 'No se pudo sincronizar el inventario con la tienda.');
       }
       await onInventorySynced();
-      return typeof data?.removedCount === 'number' ? data.removedCount : 0;
+      const resolvedItems = Array.isArray(data?.items)
+        ? (data.items as StoreInventoryItem[])
+        : items;
+      return {
+        removedCount: typeof data?.removedCount === 'number' ? data.removedCount : 0,
+        resolvedItems,
+      };
     },
     [onInventorySynced]
   );
@@ -539,11 +549,42 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           setInventoryRows(mergedItems);
           setProtectedSalesCount(protectedCount);
           let removedCount = 0;
+          let importedPhotosCount = 0;
           if (mergedItems.length > 0) {
-            removedCount = await syncInventoryToBackend(token, mergedItems);
+            const syncRes = await syncInventoryToBackend(token, mergedItems);
+            removedCount = syncRes.removedCount;
+            // If any Google Photos share link was auto-converted to a permanent URL, update UI & Sheets Column N
+            const resolvedById = new Map(syncRes.resolvedItems.map((it) => [it.productId, it]));
+            const updatedRows = mergedItems.map((row) => {
+              const resItem = resolvedById.get(row.productId);
+              if (
+                resItem &&
+                isGooglePhotosShareUrl(row.imageUrl) &&
+                resItem.imageUrl &&
+                !isGooglePhotosShareUrl(resItem.imageUrl)
+              ) {
+                importedPhotosCount += 1;
+                void writeProductImageUrlToSheet(
+                  token,
+                  row.productId,
+                  resItem.imageUrl,
+                  DEFAULT_STOCK_SPREADSHEET_ID
+                );
+                return { ...row, imageUrl: resItem.imageUrl };
+              }
+              return row;
+            });
+            if (importedPhotosCount > 0) {
+              setInventoryRows(updatedRows);
+            }
           }
 
           const notes: string[] = [];
+          if (importedPhotosCount > 0) {
+            notes.push(
+              `Se importaron ${importedPhotosCount} foto(s) desde Google Fotos y se guardaron con link permanente en la columna N.`
+            );
+          }
           if (removedCount > 0) {
             notes.push(
               `Se quitaron de la Tienda ${removedCount} producto(s) que ya no estaban en Google Sheets.`
@@ -788,6 +829,90 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
       else setFeedback({ type: 'error', text: msg });
     } finally {
       setUploadingProductId(null);
+    }
+  };
+
+  const handleImportGooglePhotosLinkForRow = async (row: StoreInventoryItem) => {
+    if (!accessToken || !isGooglePhotosShareUrl(row.imageUrl)) return;
+    setUploadingProductId(row.productId);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/store/admin/resolve-image-url`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ url: row.imageUrl, productId: row.productId }),
+      });
+      if (res.status === 401) {
+        handleAuthExpired();
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as { imageUrl?: string; error?: string };
+      if (!res.ok || !data.imageUrl) {
+        throw new Error(data.error || 'No se pudo importar la foto desde ese enlace.');
+      }
+      const imageUrl = data.imageUrl;
+      setInventoryRows((prev) =>
+        prev.map((r) => (r.productId === row.productId ? { ...r, imageUrl } : r))
+      );
+      await writeProductImageUrlToSheet(
+        accessToken,
+        row.productId,
+        imageUrl,
+        DEFAULT_STOCK_SPREADSHEET_ID
+      );
+      await onInventorySynced();
+      setFeedback({
+        type: 'success',
+        text: t(
+          `Foto importada desde Google Fotos para "${row.productName}", guardada permanentemente en la columna N y ya visible en la Tienda.`,
+          `Photo imported from Google Photos for "${row.productName}", saved permanently in column N, and live on the Store.`
+        ),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error importando imagen.';
+      setFeedback({ type: 'error', text: msg });
+    } finally {
+      setUploadingProductId(null);
+    }
+  };
+
+  const handleImportGooglePhotosLinkForNew = async () => {
+    if (!accessToken || !isGooglePhotosShareUrl(newImageUrl)) return;
+    setUploadingNewImage(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/store/admin/resolve-image-url`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ url: newImageUrl, productId: '' }),
+      });
+      if (res.status === 401) {
+        handleAuthExpired();
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as { imageUrl?: string; error?: string };
+      if (!res.ok || !data.imageUrl) {
+        throw new Error(data.error || 'No se pudo importar la foto desde ese enlace.');
+      }
+      setNewImageUrl(data.imageUrl);
+      setFeedback({
+        type: 'success',
+        text: t(
+          'Foto importada desde Google Fotos y lista para guardar en la columna N.',
+          'Photo imported from Google Photos and ready to save in column N.'
+        ),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error importando imagen.';
+      setFeedback({ type: 'error', text: msg });
+    } finally {
+      setUploadingNewImage(false);
     }
   };
 
@@ -1696,7 +1821,9 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                   <td className="px-3.5 py-2.5 min-w-[290px] space-y-1.5">
                                     <div className="flex items-start gap-2.5">
                                       <div className="w-12 h-12 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
-                                        {normalizedThumb && !thumbFailed[thumbKey] ? (
+                                        {normalizedThumb &&
+                                        !isGooglePhotosShareUrl(normalizedThumb) &&
+                                        !thumbFailed[thumbKey] ? (
                                           <img
                                             src={normalizedThumb}
                                             alt={row.productName}
@@ -1802,11 +1929,31 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                         />
                                       </label>
                                     </div>
+                                    {isGooglePhotosShareUrl(row.imageUrl) && (
+                                      <div className="flex items-center justify-between gap-2 text-[10px] text-[#245075] bg-[#f0f6fd] border border-[#306692]/25 rounded-md px-2 py-1">
+                                        <span className="leading-snug">
+                                          {t(
+                                            'Enlace de Google Fotos detectado.',
+                                            'Google Photos share link detected.'
+                                          )}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          disabled={isUploadingThisRow}
+                                          onClick={() => void handleImportGooglePhotosLinkForRow(row)}
+                                          className="px-2 py-0.5 rounded bg-[#306692] hover:bg-[#245075] text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                                        >
+                                          {isUploadingThisRow
+                                            ? t('Importando...', 'Importing...')
+                                            : t('Importar foto', 'Import photo')}
+                                        </button>
+                                      </div>
+                                    )}
                                     {isGooglePhotosAlbumOrPageUrl(row.imageUrl) && (
                                       <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 leading-snug">
                                         {t(
-                                          'Ese link es un álbum o página de Google Fotos (no una imagen directa). Descarga la foto y usa «Subir foto» al lado, o clic derecho → «Copiar dirección de la imagen».',
-                                          'That link is a Google Photos album/page (not a direct image). Download the photo and click «Upload photo», or right-click → «Copy image address».'
+                                          'Ese link es un álbum completo de Google Fotos. Comparte UNA sola foto (copia el link https://photos.app.goo.gl/...) o usa «Subir foto».',
+                                          'That link is a full Google Photos album. Share a SINGLE photo (https://photos.app.goo.gl/...) or click «Upload photo».'
                                         )}
                                       </p>
                                     )}
@@ -2065,7 +2212,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                             }}
                           />
                         </label>
-                        {normalizeProductImageUrl(newImageUrl) && (
+                        {normalizeProductImageUrl(newImageUrl) && !isGooglePhotosShareUrl(newImageUrl) && (
                           <img
                             src={normalizeProductImageUrl(newImageUrl)}
                             alt={newName || 'Vista previa'}
@@ -2074,11 +2221,29 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                           />
                         )}
                       </div>
+                      {isGooglePhotosShareUrl(newImageUrl) && (
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[#245075] bg-[#f0f6fd] border border-[#306692]/25 rounded-lg px-2.5 py-1.5">
+                          <span>
+                            {t(
+                              'Enlace de Google Fotos detectado: se importará de forma permanente.',
+                              'Google Photos share link detected: will import permanently.'
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={uploadingNewImage}
+                            onClick={() => void handleImportGooglePhotosLinkForNew()}
+                            className="px-2.5 py-1 rounded-md bg-[#306692] hover:bg-[#245075] text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                          >
+                            {uploadingNewImage ? t('Importando...', 'Importing...') : t('Importar foto', 'Import photo')}
+                          </button>
+                        </div>
+                      )}
                       {isGooglePhotosAlbumOrPageUrl(newImageUrl) && (
                         <p className="mt-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
                           {t(
-                            'Ese link es un álbum o página de Google Fotos (no se puede mostrar directamente). Descarga la foto de tu álbum y pulsa «Subir foto» para guardarla de forma permanente.',
-                            'That link is a Google Photos album/page (cannot display directly). Download the photo from your album and click «Upload photo» to save it permanently.'
+                            'Ese link es un álbum completo de Google Fotos. Comparte UNA sola foto (https://photos.app.goo.gl/...) o pulsa «Subir foto».',
+                            'That link is a full Google Photos album. Share a SINGLE photo (https://photos.app.goo.gl/...) or click «Upload photo».'
                           )}
                         </p>
                       )}

@@ -2298,8 +2298,8 @@ async function startServer() {
     try {
       const parsed = new URL(trimmed);
       const host = parsed.hostname.toLowerCase();
-      // Reject Google Photos album/share HTML pages (not direct image files)
-      if (host === 'photos.google.com' || host === 'photos.app.goo.gl') {
+      // Reject private Google Photos album pages (multiple photos, no single image)
+      if (host === 'photos.google.com' && !parsed.pathname.startsWith('/share/')) {
         return '';
       }
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
@@ -2307,6 +2307,130 @@ async function startServer() {
       // Invalid URL
     }
     return '';
+  }
+
+  function isGooglePhotosShareUrlServer(rawUrl: string): boolean {
+    if (!rawUrl) return false;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'photos.app.goo.gl') return parsed.pathname.length > 1;
+      if (host === 'photos.google.com') return parsed.pathname.startsWith('/share/');
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  async function resolveAndStoreGooglePhotosShareUrl(
+    rawShareUrl: string,
+    productId: string,
+    actorEmail: string,
+    baseOrigin: string
+  ): Promise<string> {
+    if (!isGooglePhotosShareUrlServer(rawShareUrl)) return '';
+    const allowedPageHosts = new Set(['photos.app.goo.gl', 'photos.google.com']);
+    try {
+      let currentUrl = rawShareUrl;
+      let html = '';
+      for (let hop = 0; hop < 4; hop += 1) {
+        const parsed = new URL(currentUrl);
+        if (parsed.protocol !== 'https:' || !allowedPageHosts.has(parsed.hostname.toLowerCase())) {
+          return '';
+        }
+        const ctrl = new AbortController();
+        const timeout = setTimeout(() => ctrl.abort(), 8000);
+        let resp: Response;
+        try {
+          resp = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (compatible; EnElLugarSantisimoStore/1.0)',
+              Accept: 'text/html,application/xhtml+xml',
+            },
+            signal: ctrl.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) return '';
+          currentUrl = new URL(loc, currentUrl).toString();
+          continue;
+        }
+        if (!resp.ok) return '';
+        const text = await resp.text();
+        html = text.slice(0, 2 * 1024 * 1024);
+        break;
+      }
+      if (!html) return '';
+
+      // Extract real image URL from og:image or embedded lh3.googleusercontent.com/pw/... URL
+      let directImg = '';
+      const ogMatch = html.match(
+        /<meta[^>]+property=["']og:image["'][^>]+content=["'](https:\/\/lh3\.googleusercontent\.com\/pw\/[^"']+)["']/i
+      ) || html.match(
+        /<meta[^>]+content=["'](https:\/\/lh3\.googleusercontent\.com\/pw\/[^"']+)["'][^>]+property=["']og:image["']/i
+      );
+      if (ogMatch?.[1]) {
+        directImg = ogMatch[1].replace(/=[^/?#]+$/, '');
+      } else {
+        const rawMatch = html.match(/https:\/\/lh3\.googleusercontent\.com\/pw\/[A-Za-z0-9_-]{30,}/);
+        if (rawMatch?.[0]) directImg = rawMatch[0];
+      }
+      if (!directImg) return '';
+
+      const imgParsed = new URL(directImg);
+      if (imgParsed.protocol !== 'https:' || imgParsed.hostname.toLowerCase() !== 'lh3.googleusercontent.com') {
+        return '';
+      }
+      const fetchImgUrl = `${directImg}=w1200`;
+      const imgCtrl = new AbortController();
+      const imgTimeout = setTimeout(() => imgCtrl.abort(), 9000);
+      let imgResp: Response;
+      try {
+        imgResp = await fetch(fetchImgUrl, {
+          method: 'GET',
+          redirect: 'error',
+          signal: imgCtrl.signal,
+        });
+      } finally {
+        clearTimeout(imgTimeout);
+      }
+      if (!imgResp.ok) return '';
+      const arrayBuf = await imgResp.arrayBuffer();
+      const buffer = Buffer.from(arrayBuf);
+      if (buffer.length < 16 || buffer.length > 3 * 1024 * 1024) return '';
+      const detectedMime = detectImageMimeFromMagicBytes(buffer);
+      if (!detectedMime || !ALLOWED_IMAGE_MIME_EXT[detectedMime]) return '';
+
+      const ext = ALLOWED_IMAGE_MIME_EXT[detectedMime];
+      const imageId = crypto.randomBytes(12).toString('hex');
+      const permanentUrl = `${baseOrigin}/api/store/images/${imageId}.${ext}`;
+      memoryUploadedImages.set(imageId, { mimeType: detectedMime, data: buffer });
+
+      if (getDbConfig()) {
+        const pool = await getReadyDbPool();
+        if (pool) {
+          await pool.execute(
+            `INSERT INTO store_product_images (image_id, product_id, mime_type, image_data, created_by)
+             VALUES (?, ?, ?, ?, ?)`,
+            [imageId, productId || '', detectedMime, buffer, actorEmail || null]
+          );
+          if (productId && /^[a-zA-Z0-9_-]{1,80}$/.test(productId)) {
+            await pool.execute(`UPDATE store_inventory SET image_url = ? WHERE product_id = ?`, [permanentUrl, productId]);
+            await pool.execute(`UPDATE store_custom_products SET image_url = ? WHERE product_id = ?`, [permanentUrl, productId]);
+          }
+        }
+      }
+      return permanentUrl;
+    } catch (err) {
+      console.error('Resolve Google Photos share error:', err instanceof Error ? err.message : err);
+      return '';
+    }
   }
   function getNextNumericProductId(existingIds: Iterable<string>): string {
     const used = new Set<string>(Object.values(BASE_PRODUCT_NUMERIC_IDS));
@@ -2624,7 +2748,8 @@ async function startServer() {
     rawItems: unknown[],
     actorEmail: string,
     preserveWebSales: boolean,
-    pruneRemoved = true
+    pruneRemoved = true,
+    baseOrigin = 'https://nuevapagweb.enellugarsantisimo.com'
   ): Promise<
     | { ok: false; status: number; error: string }
     | { ok: true; persistedToDb: boolean; count: number; removedCount: number; items: MemoryInventoryItem[] }
@@ -2652,7 +2777,16 @@ async function startServer() {
       const category = CATEGORY_LABELS_MAP[normalizeCategorySlug(obj.category)].es;
       const variantLabel = typeof obj.variantLabel === 'string' ? obj.variantLabel.trim().slice(0, 160) : 'Estándar';
       const description = typeof obj.description === 'string' ? obj.description.trim().slice(0, 1000) : '';
-      const imageUrl = sanitizeProductImageUrl(obj.imageUrl);
+      let imageUrl = sanitizeProductImageUrl(obj.imageUrl);
+      if (isGooglePhotosShareUrlServer(imageUrl)) {
+        const resolved = await resolveAndStoreGooglePhotosShareUrl(
+          imageUrl,
+          productId,
+          actorEmail,
+          baseOrigin
+        );
+        imageUrl = resolved || '';
+      }
       const stockInitial = Math.max(0, Math.min(100000, Math.round(Number(obj.stockInitial) || 0)));
       const stockSold = Math.max(0, Math.min(100000, Math.round(Number(obj.stockSold) || 0)));
       const stockAvailable = Math.max(0, stockInitial - stockSold);
@@ -3005,12 +3139,18 @@ async function startServer() {
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
       return res.status(400).json({ error: 'No se recibieron productos válidos para sincronizar.' });
     }
+    const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    const host = (req.get('x-forwarded-host') || req.get('host') || 'nuevapagweb.enellugarsantisimo.com')
+      .split(',')[0]
+      .trim();
+    const baseOrigin = `${proto}://${host}`;
     const pruneRemoved = req.body?.pruneRemoved !== false;
     const result = await upsertSyncedInventoryItems(
       rawItems,
       adminCheck.email || 'google-sheets-sync',
       false,
-      pruneRemoved
+      pruneRemoved,
+      baseOrigin
     );
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
@@ -3057,7 +3197,17 @@ async function startServer() {
       return res.status(400).json({ error: 'No se recibieron filas válidas de Google Sheets.' });
     }
 
-    const result = await upsertSyncedInventoryItems(rawItems, 'apps-script-webhook', true, true);
+    const whProto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    const whHost = (req.get('x-forwarded-host') || req.get('host') || 'nuevapagweb.enellugarsantisimo.com')
+      .split(',')[0]
+      .trim();
+    const result = await upsertSyncedInventoryItems(
+      rawItems,
+      'apps-script-webhook',
+      true,
+      true,
+      `${whProto}://${whHost}`
+    );
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
@@ -3261,6 +3411,39 @@ async function startServer() {
     return res.status(201).json({ uploaded: true, persistedToDb: false, imageUrl, imageId });
   });
 
+  // Admin: resolve a Google Photos share link (photos.app.goo.gl / photos.google.com/share) into a permanent image URL
+  app.post('/api/store/admin/resolve-image-url', async (req, res) => {
+    const adminCheck = await verifyStoreAdminGoogleToken(req);
+    if (!adminCheck.ok) {
+      return res.status(adminCheck.status).json({ error: adminCheck.error });
+    }
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim().slice(0, 500) : '';
+    const productId = typeof req.body?.productId === 'string'
+      ? req.body.productId.trim().slice(0, 80)
+      : '';
+    if (!isGooglePhotosShareUrlServer(rawUrl)) {
+      return res.status(400).json({
+        error: 'Pega un enlace de compartir de una foto de Google Fotos (https://photos.app.goo.gl/...).',
+      });
+    }
+    const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    const host = (req.get('x-forwarded-host') || req.get('host') || 'nuevapagweb.enellugarsantisimo.com')
+      .split(',')[0]
+      .trim();
+    const permanentUrl = await resolveAndStoreGooglePhotosShareUrl(
+      rawUrl,
+      productId,
+      adminCheck.email || 'google-photos-import',
+      `${proto}://${host}`
+    );
+    if (!permanentUrl) {
+      return res.status(422).json({
+        error: 'No se pudo leer la imagen desde ese enlace. Verifica que el enlace sea público o usa «Subir foto».',
+      });
+    }
+    return res.status(201).json({ resolved: true, imageUrl: permanentUrl });
+  });
+
   // Public custom products list (merged with static catalog on storefront)
   app.get('/api/store/products', async (_req, res) => {
     try {
@@ -3351,7 +3534,19 @@ async function startServer() {
         : 'PRODUCTO_DISPONIBLE';
     const rawVariantsText: string = typeof body.variantsText === 'string' ? body.variantsText.trim() : '';
     const variants = parseVariantsList(rawVariantsText);
-    const imageUrl = sanitizeProductImageUrl(body.imageUrl);
+    let imageUrl = sanitizeProductImageUrl(body.imageUrl);
+    if (isGooglePhotosShareUrlServer(imageUrl)) {
+      const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+      const host = (req.get('x-forwarded-host') || req.get('host') || 'nuevapagweb.enellugarsantisimo.com')
+        .split(',')[0]
+        .trim();
+      imageUrl = await resolveAndStoreGooglePhotosShareUrl(
+        imageUrl,
+        '',
+        adminCheck.email || 'google-photos-import',
+        `${proto}://${host}`
+      );
+    }
     const existingIdsForNext: string[] = [
       ...Array.from(memoryStoreInventory.keys()),
       ...Array.from(memoryCustomProducts.keys()),
