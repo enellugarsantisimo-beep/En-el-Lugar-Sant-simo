@@ -36,6 +36,7 @@ export interface StoreInventoryItem {
   sku?: string;
   categorySku?: string;
   extraField?: string;
+  customFields?: Record<string, string>;
   productName: string;
   category: string;
   variantLabel: string;

@@ -239,7 +239,59 @@ export interface SheetMetadata {
   spreadsheetId: string;
   title: string;
   locale: string;
-  sheets: Array<{ sheetId: number; title: string }>;
+  sheets: Array<{ sheetId: number; title: string; rowCount: number; columnCount: number }>;
+}
+
+export function columnIndexToLetter(index: number): string {
+  let n = index;
+  let out = '';
+  while (n >= 0) {
+    out = String.fromCharCode((n % 26) + 65) + out;
+    n = Math.floor(n / 26) - 1;
+  }
+  return out;
+}
+
+async function ensureSheetGridSize(
+  accessToken: string,
+  spreadsheetId: string,
+  meta: SheetMetadata,
+  sheetTitle: string,
+  minRows: number,
+  minCols: number
+): Promise<void> {
+  const target = meta.sheets.find((s) => s.title === sheetTitle);
+  if (!target) return;
+  const requests: Array<Record<string, unknown>> = [];
+  if (minRows > target.rowCount) {
+    requests.push({
+      appendDimension: {
+        sheetId: target.sheetId,
+        dimension: 'ROWS',
+        length: Math.min(2000, minRows - target.rowCount),
+      },
+    });
+  }
+  if (minCols > target.columnCount) {
+    requests.push({
+      appendDimension: {
+        sheetId: target.sheetId,
+        dimension: 'COLUMNS',
+        length: Math.min(50, minCols - target.columnCount),
+      },
+    });
+  }
+  if (requests.length === 0) return;
+  await sheetsFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({ requests }),
+    }
+  );
+  target.rowCount = Math.max(target.rowCount, minRows);
+  target.columnCount = Math.max(target.columnCount, minCols);
 }
 
 async function sheetsFetch(url: string, accessToken: string, init?: RequestInit) {
@@ -271,12 +323,18 @@ export async function getSpreadsheetMetadata(
   const data = (await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}?fields=spreadsheetId,properties(title,locale),sheets.properties(sheetId,title)`,
+    )}?fields=spreadsheetId,properties(title,locale),sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))`,
     accessToken
   )) as {
     spreadsheetId: string;
     properties?: { title?: string; locale?: string };
-    sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+    sheets?: Array<{
+      properties?: {
+        sheetId?: number;
+        title?: string;
+        gridProperties?: { rowCount?: number; columnCount?: number };
+      };
+    }>;
   };
 
   return {
@@ -286,6 +344,8 @@ export async function getSpreadsheetMetadata(
     sheets: (data.sheets || []).map((s) => ({
       sheetId: Number(s.properties?.sheetId ?? 0),
       title: String(s.properties?.title || ''),
+      rowCount: Number(s.properties?.gridProperties?.rowCount ?? 1000),
+      columnCount: Number(s.properties?.gridProperties?.columnCount ?? 26),
     })),
   };
 }
@@ -309,7 +369,10 @@ export async function applyInventorySheetValidations(
     if (!invSheet) return false;
 
     const sheetId = invSheet.sheetId;
-    const lastRowIndex = AUTO_FORMULA_LAST_ROW; // exclusive 0-based -> covers rows 2..200
+    const lastRowIndex = Math.max(
+      AUTO_FORMULA_LAST_ROW,
+      Math.min(5000, invSheet.rowCount || AUTO_FORMULA_LAST_ROW)
+    ); // exclusive 0-based -> covers rows 2..sheet end
 
     await sheetsFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
@@ -692,6 +755,9 @@ export async function initializeStoreSpreadsheet(
   const { sep, ifFn } = getFormulaSyntax(meta.locale);
   const nowLabel = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
+  const extraHeaders = collectCustomColumnHeaders(normalized);
+  const allHeaders = [...INVENTORY_HEADERS, ...extraHeaders];
+
   const inventoryRows: Array<Array<string | number>> = normalized.map((it, idx) => {
     const rowNum = idx + 2;
     return [
@@ -715,6 +781,7 @@ export async function initializeStoreSpreadsheet(
       buildUploadPhotoFormula(rowNum, sep, ifFn),
       buildCategorySkuFormula(rowNum, sep, ifFn),
       (it.extraField || '').trim().slice(0, 240),
+      ...extraHeaders.map((h) => String(it.customFields?.[h] ?? '').trim().slice(0, 300)),
     ];
   });
 
@@ -728,7 +795,7 @@ export async function initializeStoreSpreadsheet(
 
   // NO TOTALES row
   const inventoryValues: Array<Array<string | number>> = [
-    INVENTORY_HEADERS,
+    allHeaders,
     ...inventoryRows,
     ...templateRows,
   ];
@@ -758,10 +825,23 @@ export async function initializeStoreSpreadsheet(
     ...orderRows,
   ];
 
+  await ensureSheetGridSize(
+    accessToken,
+    spreadsheetId,
+    meta,
+    INVENTORY_TAB_NAME,
+    inventoryValues.length,
+    allHeaders.length
+  );
+  const invMeta = meta.sheets.find((s) => s.title === INVENTORY_TAB_NAME);
+  const clearInvCol = columnIndexToLetter(Math.max(allHeaders.length, invMeta?.columnCount ?? allHeaders.length) - 1);
+  const clearInvRow = Math.max(inventoryValues.length, invMeta?.rowCount ?? inventoryValues.length);
+  const writeInvCol = columnIndexToLetter(allHeaders.length - 1);
+
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:R300`)}:clear`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:${clearInvCol}${clearInvRow}`)}:clear`,
     accessToken,
     { method: 'POST' }
   );
@@ -769,7 +849,7 @@ export async function initializeStoreSpreadsheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${ORDERS_TAB_NAME}'!A1:Q500`)}:clear`,
+    )}/values/${encodeURIComponent(`'${ORDERS_TAB_NAME}'!A1:Q${Math.max(500, ordersValues.length)}`)}:clear`,
     accessToken,
     { method: 'POST' }
   );
@@ -784,7 +864,7 @@ export async function initializeStoreSpreadsheet(
       body: JSON.stringify({
         valueInputOption: 'USER_ENTERED',
         data: [
-          { range: `'${INVENTORY_TAB_NAME}'!A1:R${inventoryValues.length}`, values: inventoryValues },
+          { range: `'${INVENTORY_TAB_NAME}'!A1:${writeInvCol}${inventoryValues.length}`, values: inventoryValues },
           { range: `'${ORDERS_TAB_NAME}'!A1:Q${ordersValues.length}`, values: ordersValues },
         ],
       }),
@@ -792,7 +872,7 @@ export async function initializeStoreSpreadsheet(
   );
 
   await ensureFormulasHaveNoError(accessToken, spreadsheetId, normalized, meta.locale);
-  await applyInventorySheetValidations(accessToken, spreadsheetId);
+  await applyInventorySheetValidations(accessToken, spreadsheetId, meta);
 
   return { inventoryCount: inventoryRows.length, orderCount: orderRows.length };
 }
@@ -841,6 +921,27 @@ function parseCOPNumber(val: unknown): number {
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
 }
 
+function collectCustomColumnHeaders(
+  items: StoreInventoryItem[],
+  preferredHeaders: string[] = []
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushHeader = (raw: string) => {
+    const clean = String(raw || '').trim().slice(0, 80);
+    if (!clean || seen.has(clean)) return;
+    if (out.length >= 50) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+  for (const h of preferredHeaders) pushHeader(h);
+  for (const it of items) {
+    if (!it.customFields) continue;
+    for (const key of Object.keys(it.customFields)) pushHeader(key);
+  }
+  return out;
+}
+
 export async function readInventoryFromSheet(
   accessToken: string,
   spreadsheetId = DEFAULT_STOCK_SPREADSHEET_ID
@@ -848,6 +949,7 @@ export async function readInventoryFromSheet(
   tabTitle: string;
   locale: string;
   items: StoreInventoryItem[];
+  extraHeaders: string[];
   needsInit: boolean;
   assignedIdsCount: number;
   missingFormulasCount: number;
@@ -860,6 +962,7 @@ export async function readInventoryFromSheet(
       tabTitle: meta.title,
       locale: meta.locale,
       items: [],
+      extraHeaders: [],
       needsInit: true,
       assignedIdsCount: 0,
       missingFormulasCount: 0,
@@ -867,14 +970,32 @@ export async function readInventoryFromSheet(
     };
   }
 
+  const readEndCol = columnIndexToLetter(Math.max(17, (invSheet.columnCount || 26) - 1));
+  const readEndRow = Math.max(2, invSheet.rowCount || 1000);
   const res = (await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A2:R300`)}?valueRenderOption=UNFORMATTED_VALUE`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:${readEndCol}${readEndRow}`)}?valueRenderOption=UNFORMATTED_VALUE`,
     accessToken
   )) as { values?: unknown[][] };
 
-  const rows = res.values || [];
+  const allRows = res.values || [];
+  const headerRow = allRows[0] || [];
+  const rows = allRows.slice(1);
+  const maxColCount = Math.min(
+    68,
+    rows.reduce((max, r) => Math.max(max, Array.isArray(r) ? r.length : 0), headerRow.length)
+  );
+  const extraHeaders: string[] = [];
+  for (let c = 18; c < maxColCount; c += 1) {
+    const h = String(headerRow[c] ?? '').trim().slice(0, 80);
+    if (h) {
+      extraHeaders.push(h);
+    } else if (rows.some((r) => Array.isArray(r) && String(r[c] ?? '').trim() !== '')) {
+      extraHeaders.push(`Columna ${columnIndexToLetter(c)}`);
+    }
+  }
+
   const rawItems: StoreInventoryItem[] = [];
   let missingFormulasCount = 0;
   for (const row of rows) {
@@ -898,6 +1019,16 @@ export async function readInventoryFromSheet(
     const rawUploadLinkCell = String(row[15] ?? '').trim();
     const rawCategorySkuCell = String(row[16] ?? '').trim();
     const extraField = row[17] !== undefined ? String(row[17]).trim().slice(0, 240) : '';
+
+    // Dynamically read any extra columns from Column S (index 18) onward
+    const customFields: Record<string, string> = {};
+    for (let c = 18; c < maxColCount; c += 1) {
+      const val = row[c] !== undefined && row[c] !== null ? String(row[c]).trim().slice(0, 300) : '';
+      if (!val) continue;
+      const colLabel =
+        String(headerRow[c] ?? '').trim().slice(0, 80) || `Columna ${columnIndexToLetter(c)}`;
+      customFields[colLabel] = val;
+    }
 
     if (
       !rawAvailCell ||
@@ -933,6 +1064,7 @@ export async function readInventoryFromSheet(
       sku,
       categorySku,
       extraField,
+      customFields,
       productName,
       category,
       variantLabel,
@@ -953,6 +1085,7 @@ export async function readInventoryFromSheet(
     tabTitle: meta.title,
     locale: meta.locale,
     items: normalized,
+    extraHeaders,
     needsInit: false,
     assignedIdsCount,
     missingFormulasCount,
@@ -963,11 +1096,14 @@ export async function readInventoryFromSheet(
 export async function writeInventoryToSheet(
   accessToken: string,
   items: StoreInventoryItem[],
-  spreadsheetId = DEFAULT_STOCK_SPREADSHEET_ID
+  spreadsheetId = DEFAULT_STOCK_SPREADSHEET_ID,
+  preferredExtraHeaders: string[] = []
 ): Promise<StoreInventoryItem[]> {
   const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
   const { sep, ifFn } = getFormulaSyntax(meta.locale);
   const { normalized } = normalizeItemsWithUniqueIds(items);
+  const extraHeaders = collectCustomColumnHeaders(normalized, preferredExtraHeaders);
+  const allHeaders = [...INVENTORY_HEADERS, ...extraHeaders];
   const nowLabel = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
   const rows: Array<Array<string | number>> = normalized.map((it, idx) => {
@@ -993,25 +1129,39 @@ export async function writeInventoryToSheet(
       buildUploadPhotoFormula(rowNum, sep, ifFn),
       buildCategorySkuFormula(rowNum, sep, ifFn),
       (it.extraField || '').trim().slice(0, 240),
+      ...extraHeaders.map((h) => String(it.customFields?.[h] ?? '').trim().slice(0, 300)),
     ];
   });
 
-  // Pre-install blank-guarded auto-formulas down to row 200 for future products typed directly in Sheets
+  // Pre-install blank-guarded auto-formulas down to row 200+ for future products typed directly in Sheets
   const templateRows = buildAutoFormulaTemplateRows(
     rows.length + 2,
-    Math.max(AUTO_FORMULA_LAST_ROW, rows.length + 1),
+    Math.max(AUTO_FORMULA_LAST_ROW, rows.length + 50),
     sep,
     ifFn
   );
 
   // NO TOTALES row
-  const values: Array<Array<string | number>> = [INVENTORY_HEADERS, ...rows, ...templateRows];
+  const values: Array<Array<string | number>> = [allHeaders, ...rows, ...templateRows];
+
+  await ensureSheetGridSize(
+    accessToken,
+    spreadsheetId,
+    meta,
+    INVENTORY_TAB_NAME,
+    values.length,
+    allHeaders.length
+  );
+  const invMeta = meta.sheets.find((s) => s.title === INVENTORY_TAB_NAME);
+  const clearEndCol = columnIndexToLetter(Math.max(allHeaders.length, invMeta?.columnCount ?? allHeaders.length) - 1);
+  const clearEndRow = Math.max(values.length, invMeta?.rowCount ?? values.length);
+  const writeEndCol = columnIndexToLetter(allHeaders.length - 1);
 
   // Clear old rows (including any legacy TOTALES row) first
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:R300`)}:clear`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:${clearEndCol}${clearEndRow}`)}:clear`,
     accessToken,
     { method: 'POST' }
   );
@@ -1019,7 +1169,7 @@ export async function writeInventoryToSheet(
   await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:R${values.length}`)}?valueInputOption=USER_ENTERED`,
+    )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!A1:${writeEndCol}${values.length}`)}?valueInputOption=USER_ENTERED`,
     accessToken,
     {
       method: 'PUT',
@@ -1215,8 +1365,9 @@ function completarFormulasFila(sheet, row) {
 
 function aplicarValidacionesInventario(sheet) {
   try {
-    // Columna A (A2:A200): solo números enteros
-    const idRange = sheet.getRange(2, 1, 199, 1);
+    const maxDataRows = Math.max(199, Math.min(sheet.getMaxRows() - 1, Math.max(200, sheet.getLastRow() + 200)));
+    // Columna A: solo números enteros (crece automáticamente con la hoja)
+    const idRange = sheet.getRange(2, 1, maxDataRows, 1);
     idRange.setNumberFormat('0');
     const numRule = SpreadsheetApp.newDataValidation()
       .requireNumberGreaterThanOrEqualTo(1)
@@ -1225,8 +1376,8 @@ function aplicarValidacionesInventario(sheet) {
       .build();
     idRange.setDataValidation(numRule);
 
-    // Columna C (C2:C200): lista desplegable de categorías
-    const catRange = sheet.getRange(2, 3, 199, 1);
+    // Columna C: lista desplegable de categorías (crece automáticamente con la hoja)
+    const catRange = sheet.getRange(2, 3, maxDataRows, 1);
     const catRule = SpreadsheetApp.newDataValidation()
       .requireValueInList(['Libros', 'Hogar', 'Vestuario', 'Papelería'], true)
       .setAllowInvalid(false)
@@ -1243,7 +1394,8 @@ function sincronizarTodoAhora() {
   const sheet = ss.getSheetByName(INVENTARIO_TAB);
   if (!sheet) return;
   aplicarValidacionesInventario(sheet);
-  const lastRow = Math.min(200, Math.max(2, sheet.getLastRow()));
+  const lastRow = Math.max(2, sheet.getLastRow());
+  const lastCol = Math.max(18, sheet.getLastColumn());
   for (let r = 2; r <= lastRow; r++) {
     const idVal = String(sheet.getRange(r, 1).getValue() || '').trim();
     const nameVal = String(sheet.getRange(r, 2).getValue() || '').trim();
@@ -1253,12 +1405,14 @@ function sincronizarTodoAhora() {
     }
   }
   SpreadsheetApp.flush();
-  const rows = sheet.getRange(2, 1, lastRow - 1, 18).getValues();
+  // Lee TODAS las filas y TODAS las columnas (A..R y cualquier columna nueva S, T, U...)
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  const rows = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
   const res = UrlFetchApp.fetch(WEBHOOK_URL, {
     method: 'post',
     contentType: 'application/json',
     headers: { 'x-sheets-webhook-secret': WEBHOOK_SECRET },
-    payload: JSON.stringify({ rows: rows }),
+    payload: JSON.stringify({ headers: headers, rows: rows }),
     muteHttpExceptions: true,
   });
   Logger.log('Sync status ' + res.getResponseCode() + ': ' + res.getContentText());
@@ -1272,13 +1426,23 @@ function alEditarInventario(e) {
   const startRow = Math.max(2, e.range.getRow());
   const numRows = e.range.getNumRows();
   // Ignora cambios solo en columnas de fórmula (H-K), fecha (L), link de subida (P) o SKU Categoría (Q).
-  // La Columna R (Campo Extra) SÍ se sincroniza automáticamente.
+  // Cualquier columna desde la R en adelante (R, S, T, U...) SÍ se sincroniza automáticamente.
   const col = e.range.getColumn();
   if ((col >= 8 && col <= 12) || col === 16 || col === 17) return;
   for (let r = startRow; r < startRow + numRows; r++) {
     completarFormulasFila(sheet, r);
   }
   sincronizarTodoAhora();
+}
+
+// Instala un segundo activador "Al modificar" apuntando a alCambiarInventario
+// para que al insertar o eliminar filas/columnas también se sincronice solo en la Tienda.
+function alCambiarInventario(e) {
+  if (!e) return;
+  const type = String(e.changeType || '').toUpperCase();
+  if (type === 'REMOVE_ROW' || type === 'INSERT_ROW' || type === 'REMOVE_COLUMN' || type === 'INSERT_COLUMN') {
+    sincronizarTodoAhora();
+  }
 }`;
 }
 

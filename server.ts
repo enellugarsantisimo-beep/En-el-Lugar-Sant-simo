@@ -860,6 +860,7 @@ async function getReadyDbPool(): Promise<Pool | null> {
           sku VARCHAR(60) NOT NULL DEFAULT '',
           category_sku VARCHAR(40) NOT NULL DEFAULT '',
           extra_field VARCHAR(240) NOT NULL DEFAULT '',
+          custom_fields_json LONGTEXT NULL,
           product_name VARCHAR(160) NOT NULL,
           category VARCHAR(80) NOT NULL DEFAULT '',
           variant_label VARCHAR(160) NOT NULL DEFAULT '',
@@ -893,6 +894,9 @@ async function getReadyDbPool(): Promise<Pool | null> {
       }
       if (!existingInvCols.has('extra_field')) {
         await dbPool!.query(`ALTER TABLE store_inventory ADD COLUMN extra_field VARCHAR(240) NOT NULL DEFAULT '' AFTER category_sku`);
+      }
+      if (!existingInvCols.has('custom_fields_json')) {
+        await dbPool!.query(`ALTER TABLE store_inventory ADD COLUMN custom_fields_json LONGTEXT NULL AFTER extra_field`);
       }
       // Custom products added by admin directly from the Store panel or Google Sheets
       await dbPool!.query(`
@@ -1578,6 +1582,8 @@ async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
   app.use('/api/store/admin/upload-image', express.json({ limit: '5mb' }));
+  app.use('/api/store/webhook/sheets-sync', express.json({ limit: '2mb' }));
+  app.use('/api/store/admin/sync-inventory', express.json({ limit: '2mb' }));
   app.use(express.json({ limit: '100kb' }));
 
   app.use('/api', (req, res, next) => {
@@ -2217,6 +2223,7 @@ async function startServer() {
     sku?: string;
     categorySku?: string;
     extraField?: string;
+    customFields?: Record<string, string>;
     productName: string;
     category: string;
     variantLabel: string;
@@ -2280,6 +2287,42 @@ async function startServer() {
     if (slug === 'vestuario') return 'CAT-VES';
     if (slug === 'papeleria') return 'CAT-PAP';
     return 'CAT-HOG';
+  }
+  function columnIndexToLetterServer(index: number): string {
+    let n = index;
+    let out = '';
+    while (n >= 0) {
+      out = String.fromCharCode((n % 26) + 65) + out;
+      n = Math.floor(n / 26) - 1;
+    }
+    return out;
+  }
+  function sanitizeCustomFieldsMap(raw: unknown): Record<string, string> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, string> = {};
+    let count = 0;
+    for (const [rawKey, rawVal] of Object.entries(raw as Record<string, unknown>)) {
+      if (count >= 50) break;
+      const key = String(rawKey || '').trim().slice(0, 80);
+      if (!key) continue;
+      const val = rawVal === null || rawVal === undefined ? '' : String(rawVal).trim().slice(0, 300);
+      if (!val) continue;
+      out[key] = val;
+      count += 1;
+    }
+    return out;
+  }
+  function parseCustomFieldsJson(raw: unknown): Record<string, string> {
+    if (!raw) return {};
+    if (typeof raw === 'object' && !Array.isArray(raw)) {
+      return sanitizeCustomFieldsMap(raw);
+    }
+    try {
+      const parsed = JSON.parse(String(raw));
+      return sanitizeCustomFieldsMap(parsed);
+    } catch {
+      return {};
+    }
   }
   function parseVariantsList(rawText: string): Array<{ id: string; labelEs: string; labelEn: string }> {
     const labels = rawText
@@ -2734,7 +2777,7 @@ async function startServer() {
         const pool = await getReadyDbPool();
         if (pool) {
           const [rows] = await pool.execute<RowDataPacket[]>(
-            `SELECT product_id, sku, category_sku, extra_field, product_name, category, variant_label, product_description,
+            `SELECT product_id, sku, category_sku, extra_field, custom_fields_json, product_name, category, variant_label, product_description,
                     image_url, stock_initial, stock_sold, stock_available, unit_price_cop,
                     product_status, updated_at
              FROM store_inventory
@@ -2750,6 +2793,7 @@ async function startServer() {
                 sku: r.sku ? String(r.sku) : '',
                 categorySku: r.category_sku ? String(r.category_sku) : getCategorySkuCode(cat),
                 extraField: r.extra_field ? String(r.extra_field) : '',
+                customFields: parseCustomFieldsJson(r.custom_fields_json),
                 productName: String(r.product_name),
                 category: cat,
                 variantLabel: String(r.variant_label || ''),
@@ -2773,6 +2817,7 @@ async function startServer() {
           ...it,
           categorySku: it.categorySku || getCategorySkuCode(it.category),
           extraField: it.extraField || '',
+          customFields: it.customFields || {},
         })),
       });
     } catch (err) {
@@ -2795,7 +2840,7 @@ async function startServer() {
     const usedIds = new Set<string>();
     const usedSkus = new Set<string>();
     const nowIso = new Date().toISOString();
-    for (const raw of rawItems.slice(0, 200)) {
+    for (const raw of rawItems.slice(0, 5000)) {
       if (!raw || typeof raw !== 'object') continue;
       const obj = raw as Record<string, unknown>;
       const rawPid = typeof obj.productId === 'string' ? obj.productId.trim().slice(0, 80) : '';
@@ -2814,6 +2859,7 @@ async function startServer() {
       const category = CATEGORY_LABELS_MAP[normalizeCategorySlug(obj.category)].es;
       const categorySku = getCategorySkuCode(category);
       const extraField = typeof obj.extraField === 'string' ? obj.extraField.trim().slice(0, 240) : '';
+      const customFields = sanitizeCustomFieldsMap(obj.customFields);
       const variantLabel = typeof obj.variantLabel === 'string' ? obj.variantLabel.trim().slice(0, 160) : 'Estándar';
       const description = typeof obj.description === 'string' ? obj.description.trim().slice(0, 1000) : '';
       let imageUrl = sanitizeProductImageUrl(obj.imageUrl);
@@ -2843,6 +2889,7 @@ async function startServer() {
         sku,
         categorySku,
         extraField,
+        customFields,
         productName,
         category,
         variantLabel,
@@ -3008,14 +3055,20 @@ async function startServer() {
               (existingCustomMatch ? String(existingCustomMatch.description_es || '').trim() : '') ||
               (existingInvMatch ? String(existingInvMatch.product_description || '').trim() : '');
 
+            const customFieldsJson =
+              item.customFields && Object.keys(item.customFields).length > 0
+                ? JSON.stringify(item.customFields)
+                : null;
+
             await pool.execute(
               `INSERT INTO store_inventory
-                (product_id, sku, category_sku, extra_field, product_name, category, variant_label, product_description, image_url, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (product_id, sku, category_sku, extra_field, custom_fields_json, product_name, category, variant_label, product_description, image_url, stock_initial, stock_sold, stock_available, unit_price_cop, product_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON DUPLICATE KEY UPDATE
                  sku = VALUES(sku),
                  category_sku = VALUES(category_sku),
                  extra_field = VALUES(extra_field),
+                 custom_fields_json = VALUES(custom_fields_json),
                  product_name = VALUES(product_name),
                  category = VALUES(category),
                  variant_label = VALUES(variant_label),
@@ -3031,6 +3084,7 @@ async function startServer() {
                 item.sku || `ELS-${item.productId}`,
                 item.categorySku || getCategorySkuCode(item.category),
                 item.extraField || '',
+                customFieldsJson,
                 item.productName,
                 item.category,
                 item.variantLabel,
@@ -3127,7 +3181,7 @@ async function startServer() {
     };
   }
 
-  function mapRawSheetRowsToItems(rows: unknown[]): Array<Record<string, unknown>> {
+  function mapRawSheetRowsToItems(rows: unknown[], headers: unknown[] = []): Array<Record<string, unknown>> {
     const out: Array<Record<string, unknown>> = [];
     const parseNum = (val: unknown) => {
       if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, Math.round(val));
@@ -3156,6 +3210,15 @@ async function startServer() {
           : rawStatus.includes('env')
           ? 'EN_ENVIO'
           : 'PRODUCTO_DISPONIBLE';
+      // Dynamically read ANY extra columns from Column S (index 18) onward
+      const customFields: Record<string, string> = {};
+      const maxCols = Math.min(68, Math.max(row.length, headers.length));
+      for (let c = 18; c < maxCols; c += 1) {
+        const val = row[c] !== undefined && row[c] !== null ? String(row[c]).trim().slice(0, 300) : '';
+        if (!val) continue;
+        const headerLabel = String(headers[c] ?? '').trim().slice(0, 80) || `Columna ${columnIndexToLetterServer(c)}`;
+        customFields[headerLabel] = val;
+      }
       out.push({
         productId: rawId,
         productName: rawName || rawId,
@@ -3171,6 +3234,7 @@ async function startServer() {
         sku: row[14] !== undefined ? String(row[14]).trim().slice(0, 60) : '',
         categorySku: row[16] !== undefined ? String(row[16]).trim().slice(0, 40) : '',
         extraField: row[17] !== undefined ? String(row[17]).trim().slice(0, 240) : '',
+        customFields,
       });
     }
     return out;
@@ -3234,10 +3298,11 @@ async function startServer() {
       return res.status(401).json({ error: 'Clave de sincronización inválida.' });
     }
 
+    const rawHeaders = Array.isArray(req.body?.headers) ? req.body.headers : [];
     const rawItems = Array.isArray(req.body?.items)
       ? req.body.items
       : Array.isArray(req.body?.rows)
-      ? mapRawSheetRowsToItems(req.body.rows)
+      ? mapRawSheetRowsToItems(req.body.rows, rawHeaders)
       : [];
 
     if (rawItems.length === 0) {

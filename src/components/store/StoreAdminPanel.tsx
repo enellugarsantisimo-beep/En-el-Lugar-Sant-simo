@@ -256,6 +256,7 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   const [needsInit, setNeedsInit] = useState(false);
 
   const [inventoryRows, setInventoryRows] = useState<StoreInventoryItem[]>([]);
+  const [extraSheetHeaders, setExtraSheetHeaders] = useState<string[]>([]);
   const [orders, setOrders] = useState<UserOrder[]>([]);
   const [orderEdits, setOrderEdits] = useState<
     Record<string, { fulfillmentStatus: FulfillmentStatus; carrier: string; trackingNumber: string }>
@@ -488,8 +489,9 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
         const result = await readInventoryFromSheet(token, DEFAULT_STOCK_SPREADSHEET_ID);
         setSheetTitle(result.tabTitle);
         setNeedsInit(result.needsInit);
+        setExtraSheetHeaders(result.extraHeaders || []);
         if (!result.needsInit) {
-          // Non-destructive: adds numeric ID validation (A2:A200) & Category dropdown (C2:C200) without touching formulas
+          // Non-destructive: adds numeric ID validation & Category dropdown without touching formulas
           void applyInventorySheetValidations(token, DEFAULT_STOCK_SPREADSHEET_ID);
         }
 
@@ -708,6 +710,19 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
     await handleSignOut();
     onAdminForgotten?.();
     onClose();
+  };
+
+  const updateCustomField = (productId: string, headerLabel: string, value: string) => {
+    setInventoryRows((prev) =>
+      prev.map((row) => {
+        if (row.productId !== productId) return row;
+        const nextFields = { ...(row.customFields || {}) };
+        const cleanVal = value.slice(0, 300);
+        if (cleanVal.trim()) nextFields[headerLabel] = cleanVal;
+        else delete nextFields[headerLabel];
+        return { ...row, customFields: nextFields };
+      })
+    );
   };
 
   const updateRowField = (
@@ -1045,7 +1060,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           const normalizedRows = await writeInventoryToSheet(
             accessToken,
             inventoryRows,
-            DEFAULT_STOCK_SPREADSHEET_ID
+            DEFAULT_STOCK_SPREADSHEET_ID,
+            extraSheetHeaders
           );
           await syncInventoryToBackend(accessToken, normalizedRows);
           setInventoryRows(normalizedRows);
@@ -1159,10 +1175,20 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
               DEFAULT_STOCK_SPREADSHEET_ID,
               [...allProducts]
             );
-            writtenRows = await writeInventoryToSheet(accessToken, updatedRows, DEFAULT_STOCK_SPREADSHEET_ID);
+            writtenRows = await writeInventoryToSheet(
+              accessToken,
+              updatedRows,
+              DEFAULT_STOCK_SPREADSHEET_ID,
+              extraSheetHeaders
+            );
             setNeedsInit(false);
           } else {
-            writtenRows = await writeInventoryToSheet(accessToken, updatedRows, DEFAULT_STOCK_SPREADSHEET_ID);
+            writtenRows = await writeInventoryToSheet(
+              accessToken,
+              updatedRows,
+              DEFAULT_STOCK_SPREADSHEET_ID,
+              extraSheetHeaders
+            );
           }
 
           await syncInventoryToBackend(accessToken, writtenRows);
@@ -1227,7 +1253,12 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
           const nextRows = inventoryRows.filter((r) => r.productId !== row.productId);
           setInventoryRows(nextRows);
           if (!needsInit) {
-            await writeInventoryToSheet(accessToken, nextRows, DEFAULT_STOCK_SPREADSHEET_ID);
+            await writeInventoryToSheet(
+              accessToken,
+              nextRows,
+              DEFAULT_STOCK_SPREADSHEET_ID,
+              extraSheetHeaders
+            );
           }
           await onInventorySynced();
           setFeedback({
@@ -1918,6 +1949,27 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                                       aria-label={t('Campo extra del producto', 'Product custom field')}
                                       className="w-full px-2 py-1 text-[11px] text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#306692]"
                                     />
+                                    {extraSheetHeaders.length > 0 && (
+                                      <div className="grid grid-cols-1 gap-1 pt-0.5">
+                                        {extraSheetHeaders.map((header) => (
+                                          <div key={header} className="flex items-center gap-1.5">
+                                            <span className="text-[10px] font-semibold text-slate-500 shrink-0 max-w-[96px] truncate" title={header}>
+                                              {header}:
+                                            </span>
+                                            <input
+                                              type="text"
+                                              value={row.customFields?.[header] || ''}
+                                              onChange={(e) =>
+                                                updateCustomField(row.productId, header, e.target.value)
+                                              }
+                                              maxLength={300}
+                                              aria-label={header}
+                                              className="flex-1 min-w-0 px-2 py-0.5 text-[10px] text-slate-700 bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-1 focus:ring-[#306692]"
+                                            />
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
                                     <div className="flex items-center gap-1.5">
                                       <input
                                         type="text"
@@ -2074,8 +2126,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <p className="text-[11px] text-slate-500">
                           {t(
-                            'Col. A solo números · Col. C lista desplegable · Col. O SKU Producto · Col. Q SKU Categoría automático · Col. R Campo Extra editable · Fórmulas con ";" intactas y sin fila TOTALES.',
-                            'Col. A numeric IDs · Col. C dropdown · Col. O Product SKU · Col. Q auto Category SKU · Col. R editable Custom Field · Clean ";" formulas.'
+                            'Sin límite de filas ni columnas: cualquier columna nueva desde la S en adelante se lee y muestra automáticamente en la Tienda.',
+                            'Unlimited rows & columns: any new column from S onward is synced and displayed automatically on the Store.'
                           )}
                         </p>
                         <button
@@ -2419,7 +2471,8 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
                     <ol className="list-decimal pl-5 space-y-1 text-xs text-slate-600">
                       <li>{t('Reemplaza PEGA_AQUI_TU_SHEETS_WEBHOOK_SECRET por la misma clave que guardaste en Hostinger.', 'Replace PEGA_AQUI_TU_SHEETS_WEBHOOK_SECRET with the same key saved in Hostinger.')}</li>
                       <li>{t('Pulsa Guardar y ejecuta una vez la función "sincronizarTodoAhora" (autoriza permisos cuando Google te lo pida).', 'Save and run "sincronizarTodoAhora" once (grant permissions when prompted).')}</li>
-                      <li>{t('En el menú izquierdo (reloj Activadores), añade un activador: función "alEditarInventario", evento "Al editar". ¡Listo! Desde ese instante todo cambio en Sheets se publica solo.', 'In Triggers (clock icon), add trigger: function "alEditarInventario", event "On edit". Done! Every edit now syncs automatically.')}</li>
+                      <li>{t('En el menú izquierdo (reloj Activadores), añade un activador: función "alEditarInventario", evento "Al editar".', 'In Triggers (clock icon), add trigger: function "alEditarInventario", event "On edit".')}</li>
+                      <li>{t('Añade un segundo activador: función "alCambiarInventario", evento "Al modificar" (así al insertar o eliminar filas/columnas también se actualiza sola la Tienda). ¡Listo!', 'Add a second trigger: function "alCambiarInventario", event "On change" (so inserting or deleting rows/columns also updates the Store). Done!')}</li>
                     </ol>
                   </div>
                 </div>
