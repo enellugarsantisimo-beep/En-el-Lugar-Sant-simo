@@ -523,10 +523,10 @@ function buildAutoFormulaTemplateRows(
 }
 
 /**
- * After writing formulas to Inventario, checks cell H2 & I2.
- * If Google Sheets returned #NAME? or #ERROR! (e.g. account uses English
- * function names with ";" separator), automatically rewrites formula columns
- * across rows 2..AUTO_FORMULA_LAST_ROW using the alternate syntax.
+ * After writing formulas to Inventario, checks ALL formula columns (H..K and O..Q)
+ * across all rows up to lastRow. If ANY cell returned #NAME? or #ERROR! (e.g. sheet
+ * uses English function names or comma separators), automatically rewrites formula
+ * columns using the alternate syntax and falls back to universal US-English IF + ",".
  */
 async function ensureFormulasHaveNoError(
   accessToken: string,
@@ -536,65 +536,85 @@ async function ensureFormulasHaveNoError(
 ): Promise<void> {
   if (items.length === 0) return;
   try {
+    const lastRow = Math.max(AUTO_FORMULA_LAST_ROW, items.length + 1);
+    const checkLastRow = Math.max(2, items.length + 1);
     const check = (await sheetsFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
         spreadsheetId
-      )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!H2:I2`)}?valueRenderOption=FORMATTED_VALUE`,
+      )}/values:batchGet?ranges=${encodeURIComponent(
+        `'${INVENTORY_TAB_NAME}'!H2:K${checkLastRow}`
+      )}&ranges=${encodeURIComponent(
+        `'${INVENTORY_TAB_NAME}'!O2:Q${checkLastRow}`
+      )}&valueRenderOption=FORMATTED_VALUE`,
       accessToken
-    )) as { values?: unknown[][] };
-    const row2 = check.values?.[0] || [];
-    const hVal = String(row2[0] ?? '').toUpperCase();
-    const iVal = String(row2[1] ?? '').toUpperCase();
+    )) as { valueRanges?: Array<{ values?: unknown[][] }> };
+
+    const flatValues = (check.valueRanges || [])
+      .flatMap((vr) => vr.values || [])
+      .flat()
+      .map((v) => String(v ?? '').toUpperCase());
+
+    const hasError = flatValues.some((v) => v.includes('#ERROR'));
+    const hasName = flatValues.some((v) => v.includes('#NAME'));
+    if (!hasError && !hasName) return;
+
     const { sep, ifFn, altIfFn } = getFormulaSyntax(locale);
     const otherSep = sep === ';' ? ',' : ';';
-    const lastRow = Math.max(AUTO_FORMULA_LAST_ROW, items.length + 1);
-
-    const needsFix =
-      hVal.includes('#ERROR') ||
-      hVal.includes('#NAME') ||
-      iVal.includes('#NAME') ||
-      iVal.includes('#ERROR');
-
-    if (!needsFix) return;
-
-    const useSep = hVal.includes('#ERROR') ? otherSep : sep;
-    const useIf = hVal.includes('#NAME') || iVal.includes('#NAME') ? altIfFn : ifFn;
-
-    const fixHK: Array<Array<string>> = [];
-    const fixOQ: Array<Array<string>> = [];
-    for (let rowNum = 2; rowNum <= lastRow; rowNum += 1) {
-      const it = items[rowNum - 2];
-      fixHK.push([
-        buildMaxFormula(rowNum, useSep, useIf),
-        it && it.productStatus === 'EN_ENVIO'
-          ? 'En envío'
-          : buildStatusFormula(rowNum, useSep, useIf),
-        buildStockValueFormula(rowNum, useSep, useIf),
-        buildRevenueFormula(rowNum, useSep, useIf),
-      ]);
-      fixOQ.push([
-        it?.sku ? it.sku : buildAutoSkuFormula(rowNum, useSep, useIf),
-        buildUploadPhotoFormula(rowNum, useSep, useIf),
-        buildCategorySkuFormula(rowNum, useSep, useIf),
-      ]);
-    }
-
-    await sheetsFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-        spreadsheetId
-      )}/values:batchUpdate`,
-      accessToken,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          valueInputOption: 'USER_ENTERED',
-          data: [
-            { range: `'${INVENTORY_TAB_NAME}'!H2:K${lastRow}`, values: fixHK },
-            { range: `'${INVENTORY_TAB_NAME}'!O2:Q${lastRow}`, values: fixOQ },
-          ],
-        }),
+    const writeWithSyntax = async (useSep: string, useIf: string) => {
+      const fixHK: Array<Array<string>> = [];
+      const fixOQ: Array<Array<string>> = [];
+      for (let rowNum = 2; rowNum <= lastRow; rowNum += 1) {
+        const it = items[rowNum - 2];
+        fixHK.push([
+          buildMaxFormula(rowNum, useSep, useIf),
+          it && it.productStatus === 'EN_ENVIO'
+            ? 'En envío'
+            : buildStatusFormula(rowNum, useSep, useIf),
+          buildStockValueFormula(rowNum, useSep, useIf),
+          buildRevenueFormula(rowNum, useSep, useIf),
+        ]);
+        fixOQ.push([
+          it?.sku ? it.sku : buildAutoSkuFormula(rowNum, useSep, useIf),
+          buildUploadPhotoFormula(rowNum, useSep, useIf),
+          buildCategorySkuFormula(rowNum, useSep, useIf),
+        ]);
       }
-    );
+
+      await sheetsFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+          spreadsheetId
+        )}/values:batchUpdate`,
+        accessToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            valueInputOption: 'USER_ENTERED',
+            data: [
+              { range: `'${INVENTORY_TAB_NAME}'!H2:K${lastRow}`, values: fixHK },
+              { range: `'${INVENTORY_TAB_NAME}'!O2:Q${lastRow}`, values: fixOQ },
+            ],
+          }),
+        }
+      );
+    };
+
+    const firstSep = hasError ? otherSep : sep;
+    const firstIf = hasName ? altIfFn : ifFn;
+    await writeWithSyntax(firstSep, firstIf);
+
+    // Verify row 2..N resolved cleanly; if still broken, try universal IF + ","
+    if (firstSep !== ',' || firstIf !== 'IF') {
+      const verify = (await sheetsFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+          spreadsheetId
+        )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!H2:I2`)}?valueRenderOption=FORMATTED_VALUE`,
+        accessToken
+      )) as { values?: unknown[][] };
+      const verifyFlat = (verify.values?.[0] || []).map((v) => String(v ?? '').toUpperCase());
+      if (verifyFlat.some((v) => v.includes('#ERROR') || v.includes('#NAME'))) {
+        await writeWithSyntax(',', 'IF');
+      }
+    }
   } catch {
     // Non-fatal verification check
   }
@@ -1347,20 +1367,21 @@ function completarFormulasFila(sheet, row) {
   if (sheet.getRange(row, 7).getValue() === '') {
     sheet.getRange(row, 7).setValue(0);
   }
-  // Fórmulas en español con ";" (sin errores #ERROR!)
-  sheet.getRange(row, 8).setFormula('=SI(B' + row + '="";"";MAX(0;F' + row + '-G' + row + '))');
-  sheet.getRange(row, 9).setFormula('=SI(B' + row + '="";"";SI(H' + row + '>0;"Producto disponible";"Agotado"))');
-  sheet.getRange(row, 10).setFormula('=SI(B' + row + '="";"";H' + row + '*E' + row + ')');
-  sheet.getRange(row, 11).setFormula('=SI(B' + row + '="";"";G' + row + '*E' + row + ')');
+  // Apps Script setFormula() SIEMPRE usa sintaxis universal en inglés ("IF", "MAX" y ",").
+  // Google Sheets la traduce y calcula automáticamente según el idioma de tu hoja (evita #NAME? y #ERROR!).
+  sheet.getRange(row, 8).setFormula('=IF(B' + row + '="","",MAX(0,F' + row + '-G' + row + '))');
+  sheet.getRange(row, 9).setFormula('=IF(B' + row + '="","",IF(H' + row + '>0,"Producto disponible","Agotado"))');
+  sheet.getRange(row, 10).setFormula('=IF(B' + row + '="","",H' + row + '*E' + row + ')');
+  sheet.getRange(row, 11).setFormula('=IF(B' + row + '="","",G' + row + '*E' + row + ')');
   const nowStr = Utilities.formatDate(new Date(), 'America/Bogota', 'yyyy-MM-dd HH:mm');
   sheet.getRange(row, 12).setValue(nowStr);
   if (prodId && !String(sheet.getRange(row, 15).getValue() || '').trim()) {
     sheet.getRange(row, 15).setValue('ELS-' + prodId);
   }
   // Columna P: link directo para subir o cambiar la foto del producto en la web
-  sheet.getRange(row, 16).setFormula('=SI(A' + row + '="";"";"${STORE_UPLOAD_PHOTO_BASE_URL}"&A' + row + ')');
+  sheet.getRange(row, 16).setFormula('=IF(A' + row + '="","","${STORE_UPLOAD_PHOTO_BASE_URL}"&A' + row + ')');
   // Columna Q: SKU Categoría automático según columna C
-  sheet.getRange(row, 17).setFormula('=SI(A' + row + '="";"";SI(C' + row + '="Libros";"CAT-LIB";SI(C' + row + '="Vestuario";"CAT-VES";SI(C' + row + '="Papelería";"CAT-PAP";"CAT-HOG"))))');
+  sheet.getRange(row, 17).setFormula('=IF(A' + row + '="","",IF(C' + row + '="Libros","CAT-LIB",IF(C' + row + '="Vestuario","CAT-VES",IF(C' + row + '="Papelería","CAT-PAP","CAT-HOG"))))');
 }
 
 function aplicarValidacionesInventario(sheet) {
@@ -1400,7 +1421,26 @@ function sincronizarTodoAhora() {
     const idVal = String(sheet.getRange(r, 1).getValue() || '').trim();
     const nameVal = String(sheet.getRange(r, 2).getValue() || '').trim();
     if (!idVal && !nameVal) continue;
-    if (!sheet.getRange(r, 8).getFormula() || !sheet.getRange(r, 15).getValue() || !sheet.getRange(r, 16).getFormula() || !sheet.getRange(r, 17).getFormula()) {
+    const hFormula = String(sheet.getRange(r, 8).getFormula() || '').toUpperCase();
+    const pFormula = String(sheet.getRange(r, 16).getFormula() || '').toUpperCase();
+    const qFormula = String(sheet.getRange(r, 17).getFormula() || '').toUpperCase();
+    const hDisplay = String(sheet.getRange(r, 8).getDisplayValue() || '').trim();
+    const iDisplay = String(sheet.getRange(r, 9).getDisplayValue() || '').trim();
+    const jDisplay = String(sheet.getRange(r, 10).getDisplayValue() || '').trim();
+    const kDisplay = String(sheet.getRange(r, 11).getDisplayValue() || '').trim();
+    const needsRepair =
+      !hFormula ||
+      !pFormula ||
+      !qFormula ||
+      hFormula.indexOf('=SI(') !== -1 ||
+      pFormula.indexOf('=SI(') !== -1 ||
+      qFormula.indexOf('=SI(') !== -1 ||
+      hDisplay.indexOf('#') === 0 ||
+      iDisplay.indexOf('#') === 0 ||
+      jDisplay.indexOf('#') === 0 ||
+      kDisplay.indexOf('#') === 0 ||
+      !sheet.getRange(r, 15).getValue();
+    if (needsRepair) {
       completarFormulasFila(sheet, r);
     }
   }
