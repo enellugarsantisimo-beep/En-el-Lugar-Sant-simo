@@ -558,8 +558,20 @@ async function ensureFormulasHaveNoError(
     const hasName = flatValues.some((v) => v.includes('#NAME'));
     if (!hasError && !hasName) return;
 
-    const { sep, ifFn, altIfFn } = getFormulaSyntax(locale);
-    const otherSep = sep === ';' ? ',' : ';';
+    const candidates: Array<{ sep: string; ifFn: string }> = [
+      { sep: ';', ifFn: 'IF' },
+      { sep: ',', ifFn: 'IF' },
+      { sep: ';', ifFn: 'SI' },
+      { sep: ',', ifFn: 'SI' },
+    ];
+    // Move the locale's preferred combination to the front if not already first
+    const { sep: prefSep, ifFn: prefIf } = getFormulaSyntax(locale);
+    candidates.sort((a, b) => {
+      const aMatch = a.sep === prefSep && a.ifFn === prefIf ? 1 : 0;
+      const bMatch = b.sep === prefSep && b.ifFn === prefIf ? 1 : 0;
+      return bMatch - aMatch;
+    });
+    // For Spanish/LatAm locales where IF + ";" is common with English function names, try IF + ";" immediately after preferred
     const writeWithSyntax = async (useSep: string, useIf: string) => {
       const fixHK: Array<Array<string>> = [];
       const fixOQ: Array<Array<string>> = [];
@@ -598,21 +610,24 @@ async function ensureFormulasHaveNoError(
       );
     };
 
-    const firstSep = hasError ? otherSep : sep;
-    const firstIf = hasName ? altIfFn : ifFn;
-    await writeWithSyntax(firstSep, firstIf);
-
-    // Verify row 2..N resolved cleanly; if still broken, try universal IF + ","
-    if (firstSep !== ',' || firstIf !== 'IF') {
+    for (const candidate of candidates) {
+      await writeWithSyntax(candidate.sep, candidate.ifFn);
       const verify = (await sheetsFetch(
         `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
           spreadsheetId
-        )}/values/${encodeURIComponent(`'${INVENTORY_TAB_NAME}'!H2:I2`)}?valueRenderOption=FORMATTED_VALUE`,
+        )}/values:batchGet?ranges=${encodeURIComponent(
+          `'${INVENTORY_TAB_NAME}'!H2:K${checkLastRow}`
+        )}&ranges=${encodeURIComponent(
+          `'${INVENTORY_TAB_NAME}'!O2:Q${checkLastRow}`
+        )}&valueRenderOption=FORMATTED_VALUE`,
         accessToken
-      )) as { values?: unknown[][] };
-      const verifyFlat = (verify.values?.[0] || []).map((v) => String(v ?? '').toUpperCase());
-      if (verifyFlat.some((v) => v.includes('#ERROR') || v.includes('#NAME'))) {
-        await writeWithSyntax(',', 'IF');
+      )) as { valueRanges?: Array<{ values?: unknown[][] }> };
+      const verifyFlat = (verify.valueRanges || [])
+        .flatMap((vr) => vr.values || [])
+        .flat()
+        .map((v) => String(v ?? '').toUpperCase());
+      if (!verifyFlat.some((v) => v.includes('#ERROR') || v.includes('#NAME'))) {
+        return;
       }
     }
   } catch {
@@ -1357,7 +1372,28 @@ const WEBHOOK_URL = '${webhookUrl}';
 const WEBHOOK_SECRET = 'PEGA_AQUI_TU_SHEETS_WEBHOOK_SECRET';
 const INVENTARIO_TAB = '${tabName}';
 
-function completarFormulasFila(sheet, row) {
+function detectarSintaxisFormula(sheet, testRow) {
+  // Detecta automáticamente la combinación exacta que acepta TU hoja (ej. IF + ";" en Colombia)
+  const candidates = [
+    { fn: 'IF', sep: ';' },
+    { fn: 'IF', sep: ',' },
+    { fn: 'SI', sep: ';' },
+    { fn: 'SI', sep: ',' },
+  ];
+  const probeCell = sheet.getRange(testRow, 8);
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    probeCell.setFormula('=' + c.fn + '(1=1' + c.sep + '123' + c.sep + '0)');
+    SpreadsheetApp.flush();
+    const disp = String(probeCell.getDisplayValue() || '').trim();
+    if (disp.indexOf('123') === 0) {
+      return c;
+    }
+  }
+  return candidates[0];
+}
+
+function completarFormulasFila(sheet, row, sintaxis) {
   if (row < 2) return;
   const prodId = String(sheet.getRange(row, 1).getValue() || '').trim();
   const prodName = String(sheet.getRange(row, 2).getValue() || '').trim();
@@ -1367,21 +1403,22 @@ function completarFormulasFila(sheet, row) {
   if (sheet.getRange(row, 7).getValue() === '') {
     sheet.getRange(row, 7).setValue(0);
   }
-  // Apps Script setFormula() SIEMPRE usa sintaxis universal en inglés ("IF", "MAX" y ",").
-  // Google Sheets la traduce y calcula automáticamente según el idioma de tu hoja (evita #NAME? y #ERROR!).
-  sheet.getRange(row, 8).setFormula('=IF(B' + row + '="","",MAX(0,F' + row + '-G' + row + '))');
-  sheet.getRange(row, 9).setFormula('=IF(B' + row + '="","",IF(H' + row + '>0,"Producto disponible","Agotado"))');
-  sheet.getRange(row, 10).setFormula('=IF(B' + row + '="","",H' + row + '*E' + row + ')');
-  sheet.getRange(row, 11).setFormula('=IF(B' + row + '="","",G' + row + '*E' + row + ')');
+  const s = sintaxis || detectarSintaxisFormula(sheet, row);
+  const fn = s.fn;
+  const sep = s.sep;
+  sheet.getRange(row, 8).setFormula('=' + fn + '(B' + row + '=""' + sep + '""' + sep + 'MAX(0' + sep + 'F' + row + '-G' + row + '))');
+  sheet.getRange(row, 9).setFormula('=' + fn + '(B' + row + '=""' + sep + '""' + sep + fn + '(H' + row + '>0' + sep + '"Producto disponible"' + sep + '"Agotado"))');
+  sheet.getRange(row, 10).setFormula('=' + fn + '(B' + row + '=""' + sep + '""' + sep + 'H' + row + '*E' + row + ')');
+  sheet.getRange(row, 11).setFormula('=' + fn + '(B' + row + '=""' + sep + '""' + sep + 'G' + row + '*E' + row + ')');
   const nowStr = Utilities.formatDate(new Date(), 'America/Bogota', 'yyyy-MM-dd HH:mm');
   sheet.getRange(row, 12).setValue(nowStr);
   if (prodId && !String(sheet.getRange(row, 15).getValue() || '').trim()) {
     sheet.getRange(row, 15).setValue('ELS-' + prodId);
   }
   // Columna P: link directo para subir o cambiar la foto del producto en la web
-  sheet.getRange(row, 16).setFormula('=IF(A' + row + '="","","${STORE_UPLOAD_PHOTO_BASE_URL}"&A' + row + ')');
+  sheet.getRange(row, 16).setFormula('=' + fn + '(A' + row + '=""' + sep + '""' + sep + '"${STORE_UPLOAD_PHOTO_BASE_URL}"&A' + row + ')');
   // Columna Q: SKU Categoría automático según columna C
-  sheet.getRange(row, 17).setFormula('=IF(A' + row + '="","",IF(C' + row + '="Libros","CAT-LIB",IF(C' + row + '="Vestuario","CAT-VES",IF(C' + row + '="Papelería","CAT-PAP","CAT-HOG"))))');
+  sheet.getRange(row, 17).setFormula('=' + fn + '(A' + row + '=""' + sep + '""' + sep + fn + '(C' + row + '="Libros"' + sep + '"CAT-LIB"' + sep + fn + '(C' + row + '="Vestuario"' + sep + '"CAT-VES"' + sep + fn + '(C' + row + '="Papelería"' + sep + '"CAT-PAP"' + sep + '"CAT-HOG"))))');
 }
 
 function aplicarValidacionesInventario(sheet) {
@@ -1417,31 +1454,36 @@ function sincronizarTodoAhora() {
   aplicarValidacionesInventario(sheet);
   const lastRow = Math.max(2, sheet.getLastRow());
   const lastCol = Math.max(18, sheet.getLastColumn());
+  let sintaxisCache = null;
   for (let r = 2; r <= lastRow; r++) {
     const idVal = String(sheet.getRange(r, 1).getValue() || '').trim();
     const nameVal = String(sheet.getRange(r, 2).getValue() || '').trim();
     if (!idVal && !nameVal) continue;
-    const hFormula = String(sheet.getRange(r, 8).getFormula() || '').toUpperCase();
-    const pFormula = String(sheet.getRange(r, 16).getFormula() || '').toUpperCase();
-    const qFormula = String(sheet.getRange(r, 17).getFormula() || '').toUpperCase();
+    const hFormula = String(sheet.getRange(r, 8).getFormula() || '').trim();
+    const pFormula = String(sheet.getRange(r, 16).getFormula() || '').trim();
+    const qFormula = String(sheet.getRange(r, 17).getFormula() || '').trim();
     const hDisplay = String(sheet.getRange(r, 8).getDisplayValue() || '').trim();
     const iDisplay = String(sheet.getRange(r, 9).getDisplayValue() || '').trim();
     const jDisplay = String(sheet.getRange(r, 10).getDisplayValue() || '').trim();
     const kDisplay = String(sheet.getRange(r, 11).getDisplayValue() || '').trim();
+    const pDisplay = String(sheet.getRange(r, 16).getDisplayValue() || '').trim();
+    const qDisplay = String(sheet.getRange(r, 17).getDisplayValue() || '').trim();
     const needsRepair =
       !hFormula ||
       !pFormula ||
       !qFormula ||
-      hFormula.indexOf('=SI(') !== -1 ||
-      pFormula.indexOf('=SI(') !== -1 ||
-      qFormula.indexOf('=SI(') !== -1 ||
       hDisplay.indexOf('#') === 0 ||
       iDisplay.indexOf('#') === 0 ||
       jDisplay.indexOf('#') === 0 ||
       kDisplay.indexOf('#') === 0 ||
+      pDisplay.indexOf('#') === 0 ||
+      qDisplay.indexOf('#') === 0 ||
       !sheet.getRange(r, 15).getValue();
     if (needsRepair) {
-      completarFormulasFila(sheet, r);
+      if (!sintaxisCache) {
+        sintaxisCache = detectarSintaxisFormula(sheet, r);
+      }
+      completarFormulasFila(sheet, r, sintaxisCache);
     }
   }
   SpreadsheetApp.flush();
@@ -1469,8 +1511,9 @@ function alEditarInventario(e) {
   // Cualquier columna desde la R en adelante (R, S, T, U...) SÍ se sincroniza automáticamente.
   const col = e.range.getColumn();
   if ((col >= 8 && col <= 12) || col === 16 || col === 17) return;
+  const sintaxis = detectarSintaxisFormula(sheet, startRow);
   for (let r = startRow; r < startRow + numRows; r++) {
-    completarFormulasFila(sheet, r);
+    completarFormulasFila(sheet, r, sintaxis);
   }
   sincronizarTodoAhora();
 }
