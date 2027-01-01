@@ -513,7 +513,6 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
               const isAdded = addedFeedbackId === product.id;
               const stockItem = getStockItem(product.id);
               const isSoldOut = Boolean(stockItem && stockItem.stockAvailable <= 0);
-              const availableQty = stockItem ? stockItem.stockAvailable : null;
 
               return (
                 <article
@@ -565,24 +564,15 @@ export const StorePage: React.FC<StorePageProps> = ({ onNavigate }) => {
                       <h3 className="text-base font-semibold text-slate-900 leading-snug group-hover:text-[#306692] transition-colors">
                         {name}
                       </h3>
-                      {stockItem && (
+                      {stockItem && (isSoldOut || stockItem.productStatus === 'EN_ENVIO') && (
                         <p
                           className={`text-[11px] font-semibold ${
-                            isSoldOut
-                              ? 'text-rose-700'
-                              : stockItem.productStatus === 'EN_ENVIO'
-                              ? 'text-amber-700'
-                              : 'text-emerald-700'
+                            isSoldOut ? 'text-rose-700' : 'text-amber-700'
                           }`}
                         >
                           {isSoldOut
                             ? t('Agotado', 'Out of stock')
-                            : stockItem.productStatus === 'EN_ENVIO'
-                            ? t(`En envío · ${availableQty} und.`, `In transit · ${availableQty} left`)
-                            : t(
-                                `Producto disponible · ${availableQty} und.`,
-                                `Available · ${availableQty} left`
-                              )}
+                            : t('En envío', 'In transit')}
                         </p>
                       )}
                     </div>

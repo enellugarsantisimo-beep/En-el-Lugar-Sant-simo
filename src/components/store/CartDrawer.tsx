@@ -42,8 +42,6 @@ export const CartDrawer: React.FC = () => {
     removeItem,
     updateQuantity,
     clearCart,
-    getStockItem,
-    getMaxQtyForProduct,
     refreshInventory,
   } = useCart();
 
@@ -469,11 +467,6 @@ export const CartDrawer: React.FC = () => {
                                 <Plus className="w-3.5 h-3.5" />
                               </button>
                             </div>
-                            {getStockItem(item.productId) && (
-                              <span className="text-[10px] text-slate-500">
-                                {t('Máx. disp.:', 'Max avail.:')} {getMaxQtyForProduct(item.productId)}
-                              </span>
-                            )}
                           </div>
 
                           <span className="text-sm font-semibold text-slate-900 tabular-nums">

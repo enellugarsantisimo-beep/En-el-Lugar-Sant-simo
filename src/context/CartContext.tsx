@@ -314,7 +314,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const maxAllowed = stock ? Math.max(0, stock.stockAvailable) : 50;
       const productLabel = product.nameEs;
       if (maxAllowed <= 0) {
-        const msg = `«${productLabel}» está agotado por el momento.`;
+        const msg = `No alcanzan las unidades de «${productLabel}»: está agotado por el momento.`;
         setStockLimitNotice({ productId: product.id, message: msg });
         return { ok: false, message: msg, maxAllowed: 0 };
       }
@@ -327,8 +327,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (remainingForProduct <= 0) {
         const msg =
           maxAllowed === 1
-            ? `No hay más de 1 unidad disponible de «${productLabel}» (ya está en tu carrito).`
-            : `No hay más de ${maxAllowed} unidades disponibles de «${productLabel}» (ya las tienes en tu carrito).`;
+            ? `No alcanzan las unidades de «${productLabel}». Solo queda 1 unidad disponible (ya está en tu carrito).`
+            : `No alcanzan las unidades de «${productLabel}». Solo quedan ${maxAllowed} unidades disponibles (ya las tienes en tu carrito).`;
         setStockLimitNotice({ productId: product.id, message: msg });
         return { ok: false, message: msg, maxAllowed };
       }
@@ -338,8 +338,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const wasClamped = requested > remainingForProduct;
       const limitMsg = wasClamped
         ? maxAllowed === 1
-          ? `Solo hay 1 unidad disponible de «${productLabel}».`
-          : `Solo hay ${maxAllowed} unidades disponibles de «${productLabel}» (${currentProductQty > 0 ? `ya tienes ${currentProductQty} en tu carrito` : 'ajustado al límite disponible'}).`
+          ? `No alcanzan las unidades de «${productLabel}». Solo queda 1 unidad disponible.`
+          : `No alcanzan las unidades de «${productLabel}». Solo quedan ${maxAllowed} unidades disponibles (${currentProductQty > 0 ? `ya tienes ${currentProductQty} en tu carrito` : 'cantidad ajustada al límite disponible'}).`
         : undefined;
 
       const key = `${product.id}::${variant.id}`;
@@ -421,7 +421,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const maxForLine = Math.max(0, maxProductQty - otherVariantsQty);
 
       if (maxForLine <= 0) {
-        const msg = `«${target.nameEs}» está agotado por el momento.`;
+        const msg = `No alcanzan las unidades de «${target.nameEs}»: está agotado por el momento.`;
         setStockLimitNotice({ productId: target.productId, message: msg });
         setItems((prev) => prev.filter((it) => it.key !== key));
         return { ok: false, message: msg, maxAllowed: 0 };
@@ -430,8 +430,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (safeQty > maxForLine) {
         const msg =
           maxProductQty === 1
-            ? `No hay más de 1 unidad disponible de «${target.nameEs}».`
-            : `No hay más de ${maxProductQty} unidades disponibles de «${target.nameEs}».`;
+            ? `No alcanzan las unidades de «${target.nameEs}». Solo queda 1 unidad disponible.`
+            : `No alcanzan las unidades de «${target.nameEs}». Solo quedan ${maxProductQty} unidades disponibles.`;
         setStockLimitNotice({ productId: target.productId, message: msg });
         setItems((prev) =>
           prev.map((it) => (it.key === key ? { ...it, quantity: maxForLine } : it))

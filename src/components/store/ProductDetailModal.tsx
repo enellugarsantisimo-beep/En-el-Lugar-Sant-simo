@@ -52,11 +52,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
     ? isSoldOut
       ? t('Agotado', 'Out of stock')
       : stockItem.productStatus === 'EN_ENVIO'
-      ? t(`En envío · ${stockItem.stockAvailable} disponibles`, `In transit · ${stockItem.stockAvailable} available`)
-      : t(`Producto disponible · ${stockItem.stockAvailable} disponibles`, `Available · ${stockItem.stockAvailable} available`)
-    : lang === 'es'
-    ? product.availabilityEs
-    : product.availabilityEn;
+      ? t('En envío', 'In transit')
+      : ''
+    : '';
   const details = lang === 'es' ? product.detailsEs : product.detailsEn;
 
   const handleAddToCart = (openCart: boolean) => {
@@ -128,8 +126,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
           <div className="space-y-2 pr-8">
             <p className="text-xs text-slate-500 flex items-center gap-2 flex-wrap">
               <span>{category}</span>
-              <span aria-hidden="true">·</span>
-              <span>{availability}</span>
+              {availability && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className={isSoldOut ? 'text-rose-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                    {availability}
+                  </span>
+                </>
+              )}
             </p>
             <h2
               id="pdp-title"
@@ -212,12 +216,12 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
                       setLimitWarning(
                         maxQty === 1
                           ? t(
-                              'No hay más de 1 unidad disponible de este producto.',
-                              'Only 1 unit is available for this product.'
+                              `No alcanzan las unidades de «${name}». Solo queda 1 unidad disponible.`,
+                              `Not enough units of "${name}". Only 1 unit available.`
                             )
                           : t(
-                              `No hay más de ${maxQty} unidades disponibles de este producto.`,
-                              `Only ${maxQty} units are available for this product.`
+                              `No alcanzan las unidades de «${name}». Solo quedan ${maxQty} unidades disponibles.`,
+                              `Not enough units of "${name}". Only ${maxQty} units available.`
                             )
                       );
                       return;
@@ -261,15 +265,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({ product,
               >
                 {limitWarning}
               </div>
-            )}
-
-            {stockItem && !isSoldOut && !limitWarning && (
-              <p className="text-[11px] text-slate-500">
-                {t(
-                  `Límite disponible según inventario actual: ${maxQty} unidad(es).`,
-                  `Current stock limit: ${maxQty} unit(s).`
-                )}
-              </p>
             )}
 
             <button

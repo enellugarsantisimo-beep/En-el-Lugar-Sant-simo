@@ -3930,7 +3930,82 @@ async function startServer() {
     }
   });
 
-  // Persist WhatsApp store orders into MySQL (linked to authenticated user if logged in)
+  // Deduct stock ONLY after a payment is confirmed (APPROVED). Uses a row-locked
+  // MySQL transaction to avoid MySQL's left-to-right SET double-subtraction bug
+  // and concurrent race conditions between two buyers paying at the same instant.
+  async function deductPaidOrderStock(
+    pool: Pool,
+    items: Array<{ name: string; qty: number }>,
+    orderRef: string
+  ): Promise<void> {
+    if (!items || items.length === 0) return;
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      for (const it of items) {
+        const cleanName = it.name.trim().toLowerCase();
+        const qty = Math.max(0, Math.floor(Number(it.qty) || 0));
+        if (!cleanName || qty <= 0) continue;
+
+        const [rows] = await conn.execute<RowDataPacket[]>(
+          `SELECT product_id, product_name, stock_initial, stock_sold, stock_available
+           FROM store_inventory
+           WHERE LOWER(product_name) = ?
+           LIMIT 1
+           FOR UPDATE`,
+          [cleanName]
+        );
+        if (rows.length === 0) continue;
+
+        const row = rows[0];
+        const prevInitial = Math.max(0, Number(row.stock_initial || 0));
+        const prevSold = Math.max(0, Number(row.stock_sold || 0));
+        const prevAvail = Math.max(0, Number(row.stock_available || 0));
+        if (qty > prevAvail) {
+          console.warn(
+            `[StoreStock] Paid order ${orderRef} bought ${qty}x "${String(row.product_name)}" while only ${prevAvail} remained available (concurrent payment).`
+          );
+        }
+        const nextSold = prevSold + qty;
+        const nextAvail = Math.max(0, prevInitial - nextSold);
+        const nextStatus: 'PRODUCTO_DISPONIBLE' | 'AGOTADO' =
+          nextAvail > 0 ? 'PRODUCTO_DISPONIBLE' : 'AGOTADO';
+
+        await conn.execute(
+          `UPDATE store_inventory
+           SET stock_sold = ?,
+               stock_available = ?,
+               product_status = ?
+           WHERE product_id = ?`,
+          [nextSold, nextAvail, nextStatus, String(row.product_id)]
+        );
+
+        const pid = String(row.product_id);
+        const memMatch = memoryStoreInventory.get(pid);
+        if (memMatch) {
+          memoryStoreInventory.set(pid, {
+            ...memMatch,
+            stockSold: nextSold,
+            stockAvailable: nextAvail,
+            productStatus: nextStatus,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      console.error(
+        `[StoreStock] Failed to deduct stock for confirmed order ${orderRef}:`,
+        err instanceof Error ? err.message : err
+      );
+    } finally {
+      conn.release();
+    }
+  }
+
+  // Persist WhatsApp store orders into MySQL (linked to authenticated user if logged in).
+  // Does NOT reserve, block, or deduct stock because payment has not been confirmed yet.
   app.post('/api/orders', async (req, res) => {
     const ipKey = `orders:${req.ip || 'unknown'}`;
     if (!checkAuthRateLimit(ipKey, 30, 15 * 60 * 1000)) {
@@ -3960,36 +4035,8 @@ async function startServer() {
       return res.status(400).json({ error: 'Datos de pedido incompletos.' });
     }
 
-    // Check in-memory synced stock limit if present
-    for (const it of items) {
-      const stockMatch = Array.from(memoryStoreInventory.values()).find(
-        (inv) => inv.productName.toLowerCase() === it.name.toLowerCase()
-      );
-      if (stockMatch && (stockMatch.stockAvailable <= 0 || it.qty > stockMatch.stockAvailable)) {
-        return res.status(409).json({
-          error: `Stock insuficiente para ${stockMatch.productName}. Disponible: ${stockMatch.stockAvailable}.`,
-        });
-      }
-    }
-
     if (!getDbConfig()) {
-      // Save in memory preview orders and decrement preview stock
-      for (const it of items) {
-        const stockMatch = Array.from(memoryStoreInventory.values()).find(
-          (inv) => inv.productName.toLowerCase() === it.name.toLowerCase()
-        );
-        if (stockMatch) {
-          const nextSold = stockMatch.stockSold + it.qty;
-          const nextAvail = Math.max(0, stockMatch.stockInitial - nextSold);
-          memoryStoreInventory.set(stockMatch.productId, {
-            ...stockMatch,
-            stockSold: nextSold,
-            stockAvailable: nextAvail,
-            productStatus: nextAvail > 0 ? 'PRODUCTO_DISPONIBLE' : 'AGOTADO',
-            updatedAt: new Date().toISOString(),
-          });
-        }
-      }
+      // Save in memory preview orders without deducting stock (order is unpaid/REQUESTED)
       memoryStoreOrders.unshift({
         id: Date.now(),
         orderCode,
@@ -4020,24 +4067,6 @@ async function startServer() {
       const pool = auth?.pool ?? (await getReadyDbPool());
       if (!pool) return res.json({ persisted: false, dbConfigured: false });
 
-      // Validate live MySQL stock limits if inventory has been synced
-      for (const it of items) {
-        const [invRows] = await pool.execute<RowDataPacket[]>(
-          `SELECT product_id, product_name, stock_available
-           FROM store_inventory
-           WHERE LOWER(product_name) = ? LIMIT 1`,
-          [it.name.toLowerCase()]
-        );
-        if (invRows.length > 0) {
-          const avail = Number(invRows[0].stock_available || 0);
-          if (avail <= 0 || it.qty > avail) {
-            return res.status(409).json({
-              error: `Stock insuficiente para ${String(invRows[0].product_name)}. Disponible: ${avail}.`,
-            });
-          }
-        }
-      }
-
       const userId = auth ? Number(auth.user.id) : null;
       await pool.execute(
         `INSERT INTO user_orders
@@ -4060,18 +4089,6 @@ async function startServer() {
           totalCOP,
         ]
       );
-
-      // Decrement synced stock counts automatically
-      for (const it of items) {
-        await pool.execute(
-          `UPDATE store_inventory
-           SET stock_sold = stock_sold + ?,
-               stock_available = GREATEST(0, stock_initial - (stock_sold + ?)),
-               product_status = IF(GREATEST(0, stock_initial - (stock_sold + ?)) > 0, 'PRODUCTO_DISPONIBLE', 'AGOTADO')
-           WHERE LOWER(product_name) = ?`,
-          [it.qty, it.qty, it.qty, it.name.toLowerCase()]
-        );
-      }
 
       return res.status(201).json({ persisted: true, orderCode, linkedToUser: Boolean(userId) });
     } catch (err) {
@@ -5605,49 +5622,15 @@ async function startServer() {
       });
     }
 
-    // Validate live stock and enforce shipping rate for Store orders
+    // Enforce server-side shipping rate for Store orders.
+    // Stock is intentionally NOT reserved or blocked here; two buyers may initiate
+    // checkout for the same units and stock is deducted strictly once payment is APPROVED.
     if (cleanType === 'Tienda') {
       const ord = storeOrder && typeof storeOrder === 'object' ? (storeOrder as Record<string, unknown>) : {};
-      const items = sanitizeOrderItems(ord.items);
       const rawDelivery = typeof ord.deliveryMethod === 'string' ? ord.deliveryMethod.trim() : 'pickup';
       const deliveryMethod: 'pickup' | 'bogota' | 'nacional' =
         rawDelivery === 'bogota' || rawDelivery === 'nacional' ? rawDelivery : 'pickup';
       const expectedShipping = deliveryMethod === 'nacional' ? 20000 : deliveryMethod === 'bogota' ? 10000 : 0;
-
-      for (const it of items) {
-        const stockMatch = Array.from(memoryStoreInventory.values()).find(
-          (inv) => inv.productName.toLowerCase() === it.name.toLowerCase()
-        );
-        if (stockMatch && (stockMatch.stockAvailable <= 0 || it.qty > stockMatch.stockAvailable)) {
-          return res.status(409).json({
-            error: `Stock insuficiente para ${stockMatch.productName}. Disponible: ${stockMatch.stockAvailable}.`,
-          });
-        }
-      }
-
-      if (getDbConfig()) {
-        try {
-          const checkPool = await getReadyDbPool();
-          if (checkPool) {
-            for (const it of items) {
-              const [invRows] = await checkPool.execute<RowDataPacket[]>(
-                `SELECT product_name, stock_available FROM store_inventory WHERE LOWER(product_name) = ? LIMIT 1`,
-                [it.name.toLowerCase()]
-              );
-              if (invRows.length > 0) {
-                const avail = Number(invRows[0].stock_available || 0);
-                if (avail <= 0 || it.qty > avail) {
-                  return res.status(409).json({
-                    error: `Stock insuficiente para ${String(invRows[0].product_name)}. Disponible: ${avail}.`,
-                  });
-                }
-              }
-            }
-          }
-        } catch (stockErr) {
-          console.error('Checkout stock check failed:', stockErr instanceof Error ? stockErr.message : stockErr);
-        }
-      }
 
       // Override client shipping amount check by enforcing expected shipping in persisted record below
       if (storeOrder && typeof storeOrder === 'object') {
@@ -5791,36 +5774,34 @@ async function startServer() {
           .then(async (pool) => {
             if (!pool) return;
             const [prevOrders] = await pool.execute<RowDataPacket[]>(
-              `SELECT status, items_json FROM user_orders WHERE wompi_reference = ? LIMIT 1`,
+              `SELECT items_json FROM user_orders WHERE wompi_reference = ? LIMIT 1`,
               [refSafe]
             );
-            const prevOrderStatus = prevOrders.length > 0 ? String(prevOrders[0].status || '') : null;
-            await Promise.all([
-              pool.execute(
-                `UPDATE user_orders SET status = ?, tx_id = COALESCE(?, tx_id) WHERE wompi_reference = ?`,
-                [normStatus, txIdSafe, refSafe]
-              ),
-              pool.execute(
-                `UPDATE user_donations
-                 SET status = ?, tx_id = COALESCE(?, tx_id), payment_method_type = COALESCE(?, payment_method_type)
-                 WHERE reference = ?`,
-                [normStatus, txIdSafe, methodSafe, refSafe]
-              ),
-            ]);
-            if (normStatus === 'APPROVED' && prevOrderStatus && prevOrderStatus !== 'APPROVED') {
+            const [orderUpdateRes] =
+              normStatus === 'APPROVED'
+                ? await pool.execute<ResultSetHeader>(
+                    `UPDATE user_orders
+                     SET status = 'APPROVED', tx_id = COALESCE(?, tx_id)
+                     WHERE wompi_reference = ? AND status <> 'APPROVED'`,
+                    [txIdSafe, refSafe]
+                  )
+                : await pool.execute<ResultSetHeader>(
+                    `UPDATE user_orders
+                     SET status = ?, tx_id = COALESCE(?, tx_id)
+                     WHERE wompi_reference = ? AND status <> 'APPROVED'`,
+                    [normStatus, txIdSafe, refSafe]
+                  );
+            await pool.execute(
+              `UPDATE user_donations
+               SET status = ?, tx_id = COALESCE(?, tx_id), payment_method_type = COALESCE(?, payment_method_type)
+               WHERE reference = ? AND (status <> 'APPROVED' OR ? = 'APPROVED')`,
+              [normStatus, txIdSafe, methodSafe, refSafe, normStatus]
+            );
+            if (normStatus === 'APPROVED' && orderUpdateRes.affectedRows > 0 && prevOrders.length > 0) {
               try {
                 const parsedItems = JSON.parse(String(prevOrders[0].items_json || '[]'));
                 const safeItems = sanitizeOrderItems(parsedItems);
-                for (const it of safeItems) {
-                  await pool.execute(
-                    `UPDATE store_inventory
-                     SET stock_sold = stock_sold + ?,
-                         stock_available = GREATEST(0, stock_initial - (stock_sold + ?)),
-                         product_status = IF(GREATEST(0, stock_initial - (stock_sold + ?)) > 0, 'PRODUCTO_DISPONIBLE', 'AGOTADO')
-                     WHERE LOWER(product_name) = ?`,
-                    [it.qty, it.qty, it.qty, it.name.toLowerCase()]
-                  );
-                }
+                await deductPaidOrderStock(pool, safeItems, refSafe);
               } catch {
                 // Ignore malformed items_json
               }
@@ -5911,36 +5892,34 @@ async function startServer() {
             if (txRef) {
               const normStatus = normalizeTransactionStatus(txStatus);
               const [prevOrders] = await pool.execute<RowDataPacket[]>(
-                `SELECT status, items_json FROM user_orders WHERE wompi_reference = ? LIMIT 1`,
+                `SELECT items_json FROM user_orders WHERE wompi_reference = ? LIMIT 1`,
                 [txRef]
               );
-              const prevOrderStatus = prevOrders.length > 0 ? String(prevOrders[0].status || '') : null;
-              await Promise.all([
-                pool.execute(
-                  `UPDATE user_orders SET status = ?, tx_id = ? WHERE wompi_reference = ?`,
-                  [normStatus, txId, txRef]
-                ),
-                pool.execute(
-                  `UPDATE user_donations
-                   SET status = ?, tx_id = ?, payment_method_type = COALESCE(?, payment_method_type)
-                   WHERE reference = ?`,
-                  [normStatus, txId, txMethod, txRef]
-                ),
-              ]);
-              if (normStatus === 'APPROVED' && prevOrderStatus && prevOrderStatus !== 'APPROVED') {
+              const [orderUpdateRes] =
+                normStatus === 'APPROVED'
+                  ? await pool.execute<ResultSetHeader>(
+                      `UPDATE user_orders
+                       SET status = 'APPROVED', tx_id = ?
+                       WHERE wompi_reference = ? AND status <> 'APPROVED'`,
+                      [txId, txRef]
+                    )
+                  : await pool.execute<ResultSetHeader>(
+                      `UPDATE user_orders
+                       SET status = ?, tx_id = ?
+                       WHERE wompi_reference = ? AND status <> 'APPROVED'`,
+                      [normStatus, txId, txRef]
+                    );
+              await pool.execute(
+                `UPDATE user_donations
+                 SET status = ?, tx_id = ?, payment_method_type = COALESCE(?, payment_method_type)
+                 WHERE reference = ? AND (status <> 'APPROVED' OR ? = 'APPROVED')`,
+                [normStatus, txId, txMethod, txRef, normStatus]
+              );
+              if (normStatus === 'APPROVED' && orderUpdateRes.affectedRows > 0 && prevOrders.length > 0) {
                 try {
                   const parsedItems = JSON.parse(String(prevOrders[0].items_json || '[]'));
                   const safeItems = sanitizeOrderItems(parsedItems);
-                  for (const it of safeItems) {
-                    await pool.execute(
-                      `UPDATE store_inventory
-                       SET stock_sold = stock_sold + ?,
-                           stock_available = GREATEST(0, stock_initial - (stock_sold + ?)),
-                           product_status = IF(GREATEST(0, stock_initial - (stock_sold + ?)) > 0, 'PRODUCTO_DISPONIBLE', 'AGOTADO')
-                       WHERE LOWER(product_name) = ?`,
-                      [it.qty, it.qty, it.qty, it.name.toLowerCase()]
-                    );
-                  }
+                  await deductPaidOrderStock(pool, safeItems, txRef);
                 } catch {
                   // Ignore malformed items_json
                 }
